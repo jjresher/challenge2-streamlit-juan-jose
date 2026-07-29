@@ -1,0 +1,47 @@
+# ===========================================================================
+# TechLogistics DSS · Challenge 02
+# Fundamentos en Ciencia de Datos (Maestría) — Universidad EAFIT
+#
+# Instalación:
+#     python -m venv .venv
+#     .venv\Scripts\activate        (Windows PowerShell)
+#     source .venv/bin/activate      (macOS / Linux)
+#     pip install -r requirements.txt
+#
+# Los rangos se fijan por versión mínima compatible y máxima mayor conocida,
+# de modo que la instalación sea reproducible sin quedar congelada en un parche.
+# ===========================================================================
+ 
+# --- Núcleo de datos -------------------------------------------------------
+pandas>=2.2,<4.0
+numpy>=1.26,<3.0
+ 
+# --- Estadística inferencial ----------------------------------------------
+# Aporta las pruebas de hipótesis que sustentan las cinco respuestas:
+# Pearson, Spearman, chi-cuadrado, ANOVA y Kruskal-Wallis.
+scipy>=1.13,<2.0
+ 
+# --- Visualización interactiva --------------------------------------------
+plotly>=5.22,<7.0
+ 
+# --- Aplicación web -------------------------------------------------------
+streamlit>=1.36,<2.0
+ 
+# --- Cliente HTTP para la API de Groq -------------------------------------
+# Se usa `requests` en lugar del SDK oficial para mantener una sola
+# dependencia de red y controlar de forma explícita timeouts y reintentos.
+requests>=2.32,<3.0
+ 
+# --- Generación del informe PDF -------------------------------------------
+reportlab>=4.1,<5.0
+ 
+# --- Exportación de gráficos Plotly a imagen (para incrustar en el PDF) ----
+# Opcional: si la instalación falla, `report.py` genera el informe sin las
+# figuras incrustadas y lo advierte en pantalla, sin interrumpir el flujo.
+kaleido>=0.2.1,<1.0
+ 
+# ===========================================================================
+# Herramientas de desarrollo (opcionales, no requeridas para ejecutar la app)
+# ===========================================================================
+# ruff>=0.5          # Linter y formateador conforme a PEP8
+# pytest>=8.2        # Ejecución de pruebas
