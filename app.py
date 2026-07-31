@@ -9,6 +9,7 @@ import streamlit as st
 
 import analisis as A
 import config
+import graficos as G
 import integracion as I
 import limpieza as L
 
@@ -16,12 +17,18 @@ st.set_page_config(page_title="TechLogistics DSS", page_icon="📊", layout="wid
 
 
 # --------------------------------------------------------------------------
-# PIPELINE (cacheado: solo se recalcula si cambian los CSV)
+# PIPELINE (cacheado: solo se recalcula si cambian los CSV o se refresca)
 # --------------------------------------------------------------------------
 
 @st.cache_data(show_spinner="Auditando, limpiando e integrando los datos…")
 def ejecutar_pipeline():
-    """Corre el pipeline completo una sola vez y cachea el resultado."""
+    """Corre el pipeline completo una sola vez y cachea el resultado.
+
+    Incluye, además de las fases de negocio, los insumos que solo consume la
+    pestaña de Auditoría (nulidad por columna, comparación IQR vs. dominio,
+    registros marcados): calcularlos aquí evita recalcular el pipeline crudo
+    dentro de la UI cada vez que se abre esa pestaña.
+    """
     crudos = L.cargar_todo()
     antes = L.auditar(crudos)
     limpios, bit = L.limpiar(crudos)
@@ -29,10 +36,21 @@ def ejecutar_pipeline():
     maestra, productos, rep = I.integrar(limpios, bit)
     maestra, productos = I.crear_variables(maestra, productos)
     respuestas = A.responder(maestra, productos, rep)
+
+    nulidad = {n: {"Antes": L.tabla_nulidad(crudos[n]),
+                   "Después": L.tabla_nulidad(limpios[n])} for n in crudos}
+    iqr_costo = L.comparar_iqr_vs_dominio(
+        crudos["inventario"]["Costo_Unitario_USD"],
+        config.RANGOS["inventario"]["Costo_Unitario_USD"])
+    duplicados_feedback = int(
+        crudos["feedback"]["Feedback_ID"].duplicated(keep=False).sum())
+    marcadas = I.filas_marcadas(maestra)
+
     return {
         "antes": antes, "despues": despues, "bitacora": bit,
         "maestra": maestra, "productos": productos, "reporte": rep,
-        "respuestas": respuestas,
+        "respuestas": respuestas, "nulidad": nulidad, "iqr_costo": iqr_costo,
+        "duplicados_feedback": duplicados_feedback, "marcadas": marcadas,
     }
 
 
@@ -53,6 +71,20 @@ categorias = st.sidebar.multiselect(
     "Categoría de producto", sorted(maestra["Categoria"].dropna().unique()))
 canales = st.sidebar.multiselect(
     "Canal de venta", sorted(maestra["Canal_Venta"].dropna().unique()))
+bodegas = st.sidebar.multiselect(
+    "Bodega de origen", sorted(maestra["Bodega_Origen"].dropna().unique()))
+
+fecha_min, fecha_max = maestra["Fecha_Venta"].min(), maestra["Fecha_Venta"].max()
+rango_fechas = None
+if pd.notna(fecha_min) and pd.notna(fecha_max):
+    rango_fechas = st.sidebar.date_input(
+        "Rango de fecha de venta", value=(fecha_min.date(), fecha_max.date()),
+        min_value=fecha_min.date(), max_value=fecha_max.date())
+
+st.sidebar.divider()
+if st.sidebar.button("🔄 Refrescar Análisis", width="stretch"):
+    st.cache_data.clear()
+    st.rerun()
 
 f = maestra.copy()
 if ciudades:
@@ -61,58 +93,92 @@ if categorias:
     f = f[f["Categoria"].isin(categorias)]
 if canales:
     f = f[f["Canal_Venta"].isin(canales)]
+if bodegas:
+    f = f[f["Bodega_Origen"].isin(bodegas)]
+if isinstance(rango_fechas, (tuple, list)) and len(rango_fechas) == 2:
+    ini, fin = pd.Timestamp(rango_fechas[0]), pd.Timestamp(rango_fechas[1])
+    f = f[f["Fecha_Venta"].between(ini, fin)]
 
+st.sidebar.divider()
 st.sidebar.metric("Transacciones filtradas", f"{len(f):,} / {len(maestra):,}")
 st.sidebar.divider()
 st.sidebar.download_button(
     "⬇ Descargar bitácora de limpieza", datos["bitacora"].df().to_csv(index=False),
-    "bitacora_limpieza.csv", "text/csv")
+    "bitacora_limpieza.csv", "text/csv", width="stretch")
 st.sidebar.download_button(
     "⬇ Descargar tabla maestra", maestra.to_csv(index=False),
-    "tabla_maestra.csv", "text/csv")
+    "tabla_maestra.csv", "text/csv", width="stretch")
 
 st.title("TechLogistics S.A.S. — Centro de Control Operativo")
+
+
+# --------------------------------------------------------------------------
+# HELPER COMPARTIDO — RENDER DE UNA PREGUNTA (usado en Operaciones y Cliente)
+# --------------------------------------------------------------------------
+
+def _render_pregunta(q, n, subset):
+    """Dibuja el bloque completo de una pregunta: KPIs, figura, pruebas y texto.
+
+    Se centraliza aquí porque Operaciones y Cliente reutilizan exactamente el
+    mismo layout sobre preguntas distintas; duplicarlo por pestaña arriesgaba
+    que una corrección se aplicara en una sola copia.
+    """
+    st.header(f"P{n}. {q['titulo']}")
+    st.caption(q["pregunta"])
+
+    cols = st.columns(len(q["kpis"]))
+    for col, (k, v) in zip(cols, q["kpis"].items()):
+        col.metric(k, v)
+
+    st.info(f"**Hallazgo:** {q['hallazgo']}")
+    if q.get("advertencia"):
+        st.warning(f"**Salvedad metodológica:** {q['advertencia']}")
+
+    st.subheader("Evidencia visual")
+    if n == 2:
+        metrica = st.radio(
+            "Métrica del mapa de calor", ["Tiempo_Entrega_Real", "NPS"],
+            horizontal=True, key=f"metrica_p2_{n}",
+            format_func=lambda x: "Tiempo de entrega" if x == "Tiempo_Entrega_Real"
+            else "NPS")
+        fig = G.grafico_p2_crisis_logistica(subset, metrica=metrica)
+    else:
+        _, fn_fig = G.FIGURAS[n]
+        fig = fn_fig(subset)
+    st.plotly_chart(fig, width="stretch")
+
+    st.subheader("Evidencia estadística")
+    st.dataframe(A.tabla_pruebas(q["pruebas"]), width="stretch")
+
+    for titulo, tabla in q["tablas"].items():
+        st.subheader(titulo)
+        st.dataframe(tabla, width="stretch")
+
+    st.subheader("Interpretación")
+    st.write(q["interpretacion"])
+    st.subheader("Impacto económico")
+    st.write(q["impacto"])
+    st.subheader("Recomendaciones")
+    for i, rec in enumerate(q["recomendaciones"], 1):
+        st.write(f"{i}. {rec}")
+    st.success(f"**Conclusión ejecutiva:** {q['conclusion']}")
 
 
 # --------------------------------------------------------------------------
 # TABS
 # --------------------------------------------------------------------------
 
-tab_kpis, tab_calidad, tab_preguntas, tab_ia = st.tabs(
-    ["📈 Resumen", "🧹 Calidad de Datos", "❓ Las 5 Preguntas", "🤖 Asesor IA"])
+tab_auditoria, tab_operaciones, tab_cliente, tab_ia = st.tabs(
+    ["🔍 Auditoría", "⚙️ Operaciones", "🤝 Cliente", "🤖 Insights de IA"])
 
-# ---- TAB 1: RESUMEN ----
-with tab_kpis:
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Ingreso facturado", f"US$ {f['Ingreso'].sum():,.0f}")
-    c2.metric("Margen (costeable)", f"US$ {f['Margen'].sum():,.0f}")
-    tasa_neg = f["Margen_Negativo"].dropna().mean()
-    c3.metric("Ventas con margen negativo",
-              f"{tasa_neg:.1%}" if pd.notna(tasa_neg) else "—")
-    cumple = f["Cumple_Promesa"].dropna().mean()
-    c4.metric("Cumplimiento de entrega",
-              f"{cumple:.1%}" if pd.notna(cumple) else "—")
+# ---- TAB 1: AUDITORÍA / TRANSPARENCIA ----
+with tab_auditoria:
+    st.header("🔍 Auditoría y Transparencia de los Datos")
+    st.caption(
+        "Estas cifras describen la totalidad de los tres datasets de origen, no el "
+        "subconjunto filtrado en el panel lateral: la calidad de los datos es una "
+        "propiedad del pipeline, no de la vista actual.")
 
-    col1, col2 = st.columns(2)
-    with col1:
-        por_ciudad = f.groupby("Ciudad_Destino", observed=True)["Ingreso"].sum() \
-            .sort_values(ascending=False).reset_index()
-        st.plotly_chart(px.bar(por_ciudad, x="Ciudad_Destino", y="Ingreso",
-                               title="Ingreso por ciudad",
-                               color_discrete_sequence=config.COLORES),
-                        use_container_width=True)
-    with col2:
-        rec = f.groupby("Reconocimiento", observed=True)["Ingreso"].sum().reset_index()
-        st.plotly_chart(px.pie(rec, names="Reconocimiento", values="Ingreso",
-                               title="Estado contable del ingreso",
-                               color_discrete_sequence=config.COLORES),
-                        use_container_width=True)
-
-    st.subheader("Tabla filtrada")
-    st.dataframe(f.head(200), use_container_width=True)
-
-# ---- TAB 2: CALIDAD DE DATOS ----
-with tab_calidad:
     st.subheader("Health Score — antes y después de la limpieza")
     filas = []
     for n in datos["antes"]:
@@ -129,12 +195,28 @@ with tab_calidad:
               x="Dataset", y="value", color="variable", barmode="group",
               title="Health Score antes vs. después",
               color_discrete_sequence=config.COLORES),
-        use_container_width=True)
+        width="stretch")
+
+    st.subheader("Detalle por dimensión del Health Score")
+    st.caption(
+        "Completitud, Validez, Unicidad, Consistencia e Integridad referencial: las "
+        "cinco dimensiones que componen el puntaje agregado. Se calculan una sola "
+        "vez dentro de `health_score()`; aquí se muestran sin recalcular nada.")
+    filas_dim = []
+    for n in datos["antes"]:
+        for etapa, tup in [("Antes", datos["antes"][n]), ("Después", datos["despues"][n])]:
+            for dim, val in tup[1].items():
+                filas_dim.append({"Dataset": n.capitalize(), "Dimensión": dim,
+                                  "Etapa": etapa, "Valor": val})
+    dim_df = pd.DataFrame(filas_dim)
+    pivote = dim_df.pivot_table(index=["Dataset", "Dimensión"], columns="Etapa",
+                                values="Valor").reset_index()
+    st.dataframe(pivote, width="stretch", hide_index=True)
 
     st.subheader("Bitácora de decisiones de limpieza")
     st.caption(f"{len(datos['bitacora'])} decisiones registradas · "
               "ningún registro fue eliminado")
-    st.dataframe(datos["bitacora"].df(), use_container_width=True)
+    st.dataframe(datos["bitacora"].df(), width="stretch")
 
     st.subheader("Integridad referencial")
     r = datos["reporte"]
@@ -145,40 +227,153 @@ with tab_calidad:
               f"US$ {r['ingreso_huerfano']:,.0f}", f"{r['pct_ingreso_riesgo']:.1%}")
     c3.metric("Veredicto SKU fantasma", r["fantasmas"]["veredicto"])
 
-# ---- TAB 3: LAS 5 PREGUNTAS ----
-with tab_preguntas:
-    n = st.radio("Pregunta", [1, 2, 3, 4, 5], horizontal=True,
-                 format_func=lambda i: f"P{i}")
-    q = datos["respuestas"][n]
+    st.divider()
+    st.subheader("Nulidad por columna: antes vs. después")
+    dataset_sel = st.selectbox(
+        "Dataset", list(datos["nulidad"].keys()), format_func=str.capitalize,
+        key="nulidad_sel")
+    na = datos["nulidad"][dataset_sel]["Antes"].rename(
+        columns={"Nulos": "Nulos (antes)", "% Nulos": "% Nulos (antes)"})
+    nd = datos["nulidad"][dataset_sel]["Después"].rename(
+        columns={"Nulos": "Nulos (después)", "% Nulos": "% Nulos (después)"})
+    tabla_nul = na.merge(nd, on="Columna", how="outer").fillna(0)
+    st.dataframe(tabla_nul.sort_values("% Nulos (antes)", ascending=False),
+                width="stretch", hide_index=True)
 
-    st.header(f"P{n}. {q['titulo']}")
-    st.caption(q["pregunta"])
+    st.divider()
+    st.subheader("Registros duplicados")
+    st.warning(
+        f"El dataset de feedback contiene **{datos['duplicados_feedback']} registros** "
+        "que comparten `Feedback_ID` con al menos otro registro. **No se eliminaron.** "
+        "El contenido difiere en cada campo sustantivo (rating, comentario, NPS): son "
+        "opiniones reales de clientes con una clave mal asignada en el sistema de "
+        "origen, no la misma fila repetida dos veces. Eliminarlas por clave duplicada "
+        "habría destruido esas respuestas; en su lugar se reasignó una clave "
+        "subrogada (`FB-000001…`) que conserva el identificador original para "
+        "trazabilidad (columna `Feedback_ID_Original` en la tabla maestra).")
 
-    cols = st.columns(len(q["kpis"]))
-    for col, (k, v) in zip(cols, q["kpis"].items()):
-        col.metric(k, v)
+    st.divider()
+    st.subheader("Magnitud de los valores fuera de dominio (outliers)")
+    st.caption(
+        "Extraído directamente de la bitácora, no recalculado: cada fila es una "
+        "columna donde se detectaron valores fuera de su rango de negocio válido.")
+    out_bit = datos["bitacora"].df()
+    out_bit = out_bit[out_bit["Problema"].str.contains("fuera del rango", na=False)]
+    st.dataframe(out_bit[["Dataset", "Columna", "Problema", "Filas"]],
+                width="stretch", hide_index=True)
 
-    st.info(f"**Hallazgo:** {q['hallazgo']}")
-    if q.get("advertencia"):
-        st.warning(f"**Salvedad metodológica:** {q['advertencia']}")
+    st.divider()
+    st.subheader("Filtro IQR vs. rango de dominio — Costo_Unitario_USD")
+    iqr = datos["iqr_costo"]
+    tabla_iqr = pd.DataFrame([
+        {"Criterio": "IQR (Q1 − 1.5·IQR, Q3 + 1.5·IQR)",
+         "Cota inferior": iqr["iqr_bajo"], "Cota superior": iqr["iqr_alto"],
+         "Registros marcados": iqr["marcados_iqr"]},
+        {"Criterio": "Rango de dominio (config.RANGOS)",
+         "Cota inferior": iqr["dominio_bajo"], "Cota superior": iqr["dominio_alto"],
+         "Registros marcados": iqr["marcados_dominio"]},
+    ])
+    st.dataframe(tabla_iqr, width="stretch", hide_index=True)
+    st.info(
+        "**Por qué el proyecto usa el rango de dominio y no el IQR.** El IQR es un "
+        "criterio puramente estadístico, ciego al significado de negocio: sus cotas "
+        "se ajustan a la forma de la muestra observada, no a lo que un producto "
+        "puede costar legítimamente. En este dataset la cota inferior del IQR es "
+        f"negativa (US$ {iqr['iqr_bajo']:,.2f}), tan permisiva que no detecta el "
+        "valor de US$ 0,05 que el rango de dominio sí marca por estar anclado en "
+        "conocimiento del negocio (ningún producto cuesta menos de US$ 1). El "
+        "riesgo corre en ambas direcciones: sobre una variable que mezcla "
+        "accesorios económicos con equipos de gama alta, el IQR puede marcar como "
+        "atípico un producto legítimamente caro, o —como ocurre aquí— dejar pasar "
+        "un error real de captura porque la mezcla de categorías infla "
+        "artificialmente la dispersión. El rango de dominio no tiene ese problema "
+        "porque no depende de la forma de la muestra, sino del conocimiento del "
+        "negocio sobre lo que es posible.")
 
-    st.subheader("Evidencia estadística")
-    st.dataframe(A.tabla_pruebas(q["pruebas"]), use_container_width=True)
+    st.divider()
+    with st.expander("📋 Ver registros excluidos/corregidos (marcados por la limpieza)"):
+        st.caption(
+            f"{len(datos['marcadas']):,} de {len(maestra):,} transacciones quedaron "
+            "marcadas por al menos una bandera de imputación, descuadre de stock o "
+            "SKU sin catálogo. Ninguna fue eliminada del análisis: la marca es para "
+            "trazabilidad, no para descarte.")
+        cols_marcadas = ["Transaccion_ID", "SKU_ID", "Motivo"] + \
+            [c for c in datos["marcadas"].columns if c.endswith("_Imputado")] + \
+            ["Stock_Descuadre", "SKU_Sin_Catalogo"]
+        cols_marcadas = [c for c in cols_marcadas if c in datos["marcadas"].columns]
+        st.dataframe(datos["marcadas"][cols_marcadas].head(500),
+                    width="stretch", hide_index=True)
 
-    for titulo, tabla in q["tablas"].items():
-        st.subheader(titulo)
-        st.dataframe(tabla, use_container_width=True)
+# ---- TAB 2: OPERACIONES ----
+with tab_operaciones:
+    st.header("⚙️ Operaciones — Financiero, Logística e Inventario")
 
-    st.subheader("Interpretación")
-    st.write(q["interpretacion"])
-    st.subheader("Impacto económico")
-    st.write(q["impacto"])
-    st.subheader("Recomendaciones")
-    for i, rec in enumerate(q["recomendaciones"], 1):
-        st.write(f"{i}. {rec}")
-    st.success(f"**Conclusión ejecutiva:** {q['conclusion']}")
+    st.subheader("Resumen ejecutivo (filtro activo)")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Ingreso facturado", f"US$ {f['Ingreso'].sum():,.0f}")
+    c2.metric("Margen (costeable)", f"US$ {f['Margen'].sum():,.0f}")
+    tasa_neg = f["Margen_Negativo"].dropna().mean()
+    c3.metric("Ventas con margen negativo",
+              f"{tasa_neg:.1%}" if pd.notna(tasa_neg) else "—")
+    cumple = f["Cumple_Promesa"].dropna().mean()
+    c4.metric("Cumplimiento de entrega",
+              f"{cumple:.1%}" if pd.notna(cumple) else "—")
 
-# ---- TAB 4: ASESOR IA ----
+    if f.empty:
+        st.info("Ningún registro coincide con la combinación de filtros actual.")
+    else:
+        col1, col2 = st.columns(2)
+        with col1:
+            por_ciudad = f.groupby("Ciudad_Destino", observed=True)["Ingreso"].sum() \
+                .sort_values(ascending=False).reset_index()
+            st.plotly_chart(px.bar(por_ciudad, x="Ciudad_Destino", y="Ingreso",
+                                   title="Ingreso por ciudad",
+                                   color_discrete_sequence=config.COLORES),
+                            width="stretch")
+        with col2:
+            rec = f.groupby("Reconocimiento", observed=True)["Ingreso"].sum().reset_index()
+            st.plotly_chart(px.pie(rec, names="Reconocimiento", values="Ingreso",
+                                   title="Estado contable del ingreso",
+                                   color_discrete_sequence=config.COLORES),
+                            width="stretch")
+
+    st.divider()
+    n_op = st.radio("Pregunta operativa", [1, 2, 3, 5], horizontal=True,
+                    format_func=lambda i: f"P{i}", key="radio_operaciones")
+    _render_pregunta(datos["respuestas"][n_op], n_op, f)
+
+    st.divider()
+    st.subheader("Tabla filtrada")
+    st.dataframe(f.head(200), width="stretch")
+
+# ---- TAB 3: CLIENTE ----
+with tab_cliente:
+    st.header("🤝 Cliente — Fidelidad y Percepción")
+
+    c1, c2, c3 = st.columns(3)
+    nps_mean = f["NPS"].dropna().mean()
+    c1.metric("NPS promedio", f"{nps_mean:+.1f}" if pd.notna(nps_mean) else "—")
+    rating_mean = f["Rating_Producto"].dropna().mean()
+    c2.metric("Rating de producto promedio",
+              f"{rating_mean:.2f}" if pd.notna(rating_mean) else "—")
+    ticket_rate = f["Ticket_Flag"].dropna().mean()
+    c3.metric("Tasa de tickets de soporte",
+              f"{ticket_rate:.1%}" if pd.notna(ticket_rate) else "—")
+
+    if not f.empty and f["Segmento_NPS"].notna().any():
+        seg = f["Segmento_NPS"].value_counts().reset_index()
+        seg.columns = ["Segmento", "Transacciones"]
+        st.plotly_chart(px.pie(seg, names="Segmento", values="Transacciones",
+                               title="Segmentación NPS (Detractor / Pasivo / Promotor)",
+                               color_discrete_sequence=config.COLORES),
+                        width="stretch")
+    else:
+        st.info("Sin datos de NPS suficientes para segmentar en el filtro actual.")
+
+    st.divider()
+    _render_pregunta(datos["respuestas"][4], 4, f)
+
+# ---- TAB 4: INSIGHTS DE IA ----
 with tab_ia:
     st.subheader("Diagnóstico generado por IA sobre los datos filtrados")
     st.caption(f"{len(f):,} transacciones seleccionadas con los filtros actuales")
