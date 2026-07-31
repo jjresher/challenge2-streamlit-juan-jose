@@ -5,6 +5,8 @@ su justificación estadística en una bitácora exportable. Ningún registro se
 elimina: todo lo defectuoso se repara o se marca.
 """
 
+from datetime import datetime
+
 import numpy as np
 import pandas as pd
 
@@ -105,6 +107,78 @@ def auditar(dfs):
     return {n: health_score(df, n, refs.get(n)) for n, df in dfs.items()}
 
 
+def tabla_nulidad(df):
+    """Nulidad por columna, para la pestaña de Auditoría.
+
+    El Health Score resume la Completitud en un solo número por dataset; la
+    Guía de Validación exige poder ver el detalle columna a columna, porque
+    una nulidad concentrada en una sola variable crítica se diluye en el
+    promedio y desaparece del reporte agregado.
+    """
+    n = len(df)
+    out = pd.DataFrame({
+        "Columna": df.columns,
+        "Nulos": [int(df[c].isna().sum()) for c in df.columns],
+    })
+    out["% Nulos"] = (out["Nulos"] / n * 100).round(2) if n else 0.0
+    return out.sort_values("% Nulos", ascending=False).reset_index(drop=True)
+
+
+def comparar_iqr_vs_dominio(serie, rango):
+    """Compara cuántos registros marcaría el filtro IQR frente al rango de dominio.
+
+    La Guía de Validación pide el criterio IQR explícitamente, pero este
+    proyecto limpia por rango de dominio (`config.RANGOS`). La razón se
+    demuestra, no se declara: sobre una variable multimodal por categoría
+    (un accesorio de USD 15 y un servidor de USD 18.000 son ambos válidos),
+    el IQR global confunde la mezcla de subpoblaciones con dispersión atípica
+    y marcaría como error cualquier producto legítimamente caro.
+    """
+    s = num(serie).dropna()
+    q1, q3 = s.quantile(.25), s.quantile(.75)
+    iqr = q3 - q1
+    bajo_iqr, alto_iqr = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+    marcados_iqr = int(((s < bajo_iqr) | (s > alto_iqr)).sum())
+
+    lo, hi = rango
+    marcados_dominio = int(((s < lo) | (s > hi)).sum())
+
+    return {
+        "n": len(s),
+        "iqr_bajo": round(float(bajo_iqr), 2), "iqr_alto": round(float(alto_iqr), 2),
+        "marcados_iqr": marcados_iqr,
+        "dominio_bajo": lo, "dominio_alto": hi,
+        "marcados_dominio": marcados_dominio,
+    }
+
+
+def _validar_fechas_futuras(df, nombre, col, bit):
+    """Verifica que ninguna fecha sea posterior al momento de ejecución.
+
+    Una fecha de venta o de revisión futura sería un error de captura o de
+    reloj del sistema de origen. El control se registra aunque no encuentre
+    nada (`forzar=True`): sin esa constancia, un chequeo que corrió y no
+    halló nada sería indistinguible de un chequeo que nunca se ejecutó.
+    """
+    if col not in df:
+        return df
+    ahora = pd.Timestamp(datetime.now())
+    futuras = (df[col] > ahora).fillna(False)
+    if futuras.any():
+        df.loc[futuras, col] = pd.NaT
+    bit.add(
+        nombre, col, "Control de fechas futuras",
+        f"Verificación de {col} contra la fecha de ejecución ({ahora:%Y-%m-%d})",
+        int(futuras.sum()),
+        "Una fecha posterior a la de ejecución es imposible en un hecho ya "
+        "ocurrido; de encontrarse, indicaría un error de captura o de reloj "
+        "del sistema origen y se anularía como los demás valores fuera de "
+        "dominio. Se deja constancia del control incluso sin hallazgos.",
+        forzar=True,
+    )
+    return df
+
+
 # --------------------------------------------------------------------------
 # BITÁCORA
 # --------------------------------------------------------------------------
@@ -119,9 +193,15 @@ class Bitacora:
     def __init__(self):
         self.filas = []
 
-    def add(self, dataset, columna, problema, accion, n, razon):
-        """Registra una decisión. Las acciones sin efecto no se anotan."""
-        if n > 0:
+    def add(self, dataset, columna, problema, accion, n, razon, forzar=False):
+        """Registra una decisión. Las acciones sin efecto no se anotan.
+
+        `forzar` es la excepción deliberada: un control de validación que no
+        encontró nada (n=0) sigue siendo evidencia de que el control se
+        ejecutó. Sin `forzar`, esa ejecución sería indistinguible de una
+        omisión — y la Guía exige poder demostrar que el chequeo corrió.
+        """
+        if n > 0 or forzar:
             self.filas.append({
                 "Dataset": dataset, "Columna": columna, "Problema": problema,
                 "Acción": accion, "Filas": int(n), "Justificación": razon,
@@ -259,6 +339,7 @@ def limpiar(dfs):
             "medio). Sin este parseo la Brecha de Entrega no es calculable.")
 
     inv["Ultima_Revision"] = pd.to_datetime(inv["Ultima_Revision"], errors="coerce")
+    inv = _validar_fechas_futuras(inv, "inventario", "Ultima_Revision", bit)
     for c in ["Stock_Actual", "Costo_Unitario_USD", "Punto_Reorden"]:
         inv[c] = num(inv[c])
 
@@ -300,8 +381,25 @@ def limpiar(dfs):
     for c in ["Cantidad_Vendida", "Precio_Venta_Final", "Costo_Envio",
               "Tiempo_Entrega_Real"]:
         trx[c] = num(trx[c])
-    trx["Fecha_Venta"] = pd.to_datetime(trx["Fecha_Venta"], format="%d/%m/%Y",
+    texto_fecha = trx["Fecha_Venta"]
+    trx["Fecha_Venta"] = pd.to_datetime(texto_fecha, format="%d/%m/%Y",
                                         errors="coerce")
+    # Blindaje: si otra versión del CSV trae un formato de fecha distinto, el
+    # parseo fijo dejaría esas filas en NaT. Se reintenta solo sobre lo que
+    # falló, con inferencia día-primero, y se cuenta cuánto se recuperó.
+    pendientes = trx["Fecha_Venta"].isna() & texto_fecha.notna()
+    if pendientes.any():
+        recuperadas = pd.to_datetime(texto_fecha[pendientes], dayfirst=True,
+                                     errors="coerce")
+        trx.loc[pendientes, "Fecha_Venta"] = recuperadas
+        bit.add("transacciones", "Fecha_Venta",
+                f"{pendientes.sum()} fechas no coincidieron con el formato fijo "
+                "%d/%m/%Y", "Reintento de parseo con inferencia día-primero",
+                int(recuperadas.notna().sum()),
+                "Con el formato fijo, un CSV de otra fuente perdería silenciosamente "
+                "esas ventas al convertirlas en NaT; el reintento las recupera sin "
+                "afectar las que ya parseaban correctamente.")
+    trx = _validar_fechas_futuras(trx, "transacciones", "Fecha_Venta", bit)
     trx = _fuera_de_rango(trx, "transacciones", bit)
 
     # Flete: imputación condicional a la ciudad. Una mediana global aplanaría las
