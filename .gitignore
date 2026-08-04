@@ -36,3 +36,14 @@ reports/*.csv
 Thumbs.db
 .vscode/
 .idea/
+.claude/
+
+# Archivos de bloqueo de LibreOffice: aparecen mientras alguien tiene abierto
+# un documento de la carpeta (p. ej. reports/capturas/LEEME.txt) y no deben
+# viajar al repositorio.
+.~lock.*#
+
+# ---------------------------------------------------------------------------
+# Notas internas de coordinación del equipo, no parte de la entrega
+# ---------------------------------------------------------------------------
+ENTREGA.md

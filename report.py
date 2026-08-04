@@ -10,14 +10,17 @@ no código — el PDF es para la junta directiva, no para un revisor técnico.
 """
 
 import os
+import re
 import tempfile
 from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
+from reportlab.lib.utils import ImageReader
 from reportlab.platypus import (
     Image, ListFlowable, ListItem, PageBreak, Paragraph, SimpleDocTemplate,
     Spacer, Table, TableStyle,
@@ -38,14 +41,46 @@ CURSO = "Fundamentos en Ciencia de Datos — Maestría en Ciencia de Datos y Ana
 UNIVERSIDAD = "Universidad EAFIT · 2026-1"
 DOCENTE = "Jorge Iván Padilla-Buriticá"
 
-CAPTURAS = [
-    ("01_auditoria.png", "Pestaña de Auditoría — calidad de los datos de origen"),
-    ("02_operaciones.png", "Pestaña de Operaciones — indicadores financieros y logísticos"),
-    ("03_cliente.png", "Pestaña de Cliente — fidelidad y percepción"),
-    ("04_ia.png", "Pestaña de Insights de IA — diagnóstico generado por el modelo"),
+# Una pestaña del dashboard puede necesitar más de una captura para quedar
+# documentada (la de Auditoría no cabe en una sola pantalla). Por eso el
+# informe se organiza por pestaña y no por archivo: cada entrada declara el
+# prefijo con el que se nombran sus capturas y el título de su subsección.
+PESTANAS = [
+    ("auditoria", "Pestaña de Auditoría — calidad de los datos de origen"),
+    ("operaciones", "Pestaña de Operaciones — indicadores financieros y logísticos"),
+    ("cliente", "Pestaña de Cliente — fidelidad y percepción"),
+    ("ia", "Pestaña de Insights de IA — diagnóstico generado por el modelo"),
 ]
 
+CAPTURAS_DIR = config.REPORTS / "capturas"
+
+# Acepta `auditoria_1.png` (convención vigente), `auditoria.png` (captura
+# única) y `01_auditoria.png` (convención original), para que un PDF generado
+# con capturas antiguas siga funcionando sin renombrar nada.
+_PATRON_CAPTURA = re.compile(
+    r"^(?:\d+[_-])?(?P<pestana>[a-záéíóúñ]+)(?:[_-](?P<n>\d+))?$")
+
 SALIDA_PDF = config.REPORTS / "Informe_Hallazgos_TechLogistics.pdf"
+
+
+def capturas_de(pestana, directorio=None):
+    """Devuelve las capturas de una pestaña, ordenadas por su sufijo numérico.
+
+    Se ordena por el número y no alfabéticamente para que `_10` vaya después
+    de `_9`, y se acepta el directorio como parámetro para que las pruebas
+    puedan apuntar a una carpeta temporal sin depender de las capturas reales
+    que el equipo haya puesto en el repositorio.
+    """
+    directorio = Path(directorio) if directorio else CAPTURAS_DIR
+    if not directorio.is_dir():
+        return []
+
+    encontradas = []
+    for ruta in directorio.glob("*.png"):
+        m = _PATRON_CAPTURA.match(ruta.stem.strip().lower())
+        if m and m.group("pestana") == pestana:
+            encontradas.append((int(m.group("n") or 0), ruta.name, ruta))
+    return [r for _, _, r in sorted(encontradas)]
 
 
 # --------------------------------------------------------------------------
@@ -261,20 +296,49 @@ def _placeholder_captura(nombre, ancho=16 * cm, alto=9 * cm):
     return tabla
 
 
-def _evidencia_dashboard(story, S):
+def _imagen_ajustada(ruta, ancho=16 * cm, alto_max=11 * cm):
+    """Inserta la captura respetando su proporción real.
+
+    Las capturas de pantalla no tienen todas la misma relación de aspecto, y
+    forzarlas a un 16:9 fijo deformaba el texto del dashboard hasta hacerlo
+    ilegible en el PDF. Se escala por ancho y, si el alto resultante no cabe
+    holgadamente en la página, se reencuadra por alto.
+    """
+    try:
+        iw, ih = ImageReader(str(ruta)).getSize()
+        alto = ancho * ih / iw
+        if alto > alto_max:
+            alto, ancho = alto_max, alto_max * iw / ih
+    except Exception:
+        # Un PNG ilegible no debe impedir que el informe se genere.
+        ancho, alto = 16 * cm, 9 * cm
+    return Image(str(ruta), width=ancho, height=alto)
+
+
+def _evidencia_dashboard(story, S, directorio=None):
     story.append(Paragraph("Evidencia del Dashboard", S["Seccion"]))
     story.append(Paragraph(
         "Capturas de las cuatro pestañas del Sistema de Soporte a la Decisión, "
-        "que respaldan visualmente los hallazgos de las secciones anteriores.",
-        S["Cuerpo"]))
-    for nombre, descripcion in CAPTURAS:
-        ruta = config.REPORTS / "capturas" / nombre
+        "que respaldan visualmente los hallazgos de las secciones anteriores. "
+        "Una pestaña puede aportar varias capturas cuando su contenido no cabe "
+        "en una sola pantalla.", S["Cuerpo"]))
+
+    for pestana, descripcion in PESTANAS:
+        rutas = capturas_de(pestana, directorio)
         story.append(Paragraph(descripcion, S["Subseccion"]))
-        if ruta.exists():
-            story.append(Image(str(ruta), width=16 * cm, height=9 * cm))
+        if rutas:
+            for i, ruta in enumerate(rutas, 1):
+                story.append(_imagen_ajustada(ruta))
+                if len(rutas) > 1:
+                    story.append(Paragraph(
+                        f"<i>Vista {i} de {len(rutas)} — {ruta.name}</i>",
+                        S["Cuerpo"]))
+                story.append(Spacer(1, 0.4 * cm))
         else:
-            story.append(_placeholder_captura(nombre))
-        story.append(Spacer(1, 0.4 * cm))
+            # El placeholder es por pestaña, no global: que falte la captura de
+            # una no debe borrar la evidencia de las otras tres.
+            story.append(_placeholder_captura(f"{pestana}_1.png"))
+            story.append(Spacer(1, 0.4 * cm))
     story.append(PageBreak())
 
 
@@ -384,12 +448,17 @@ def _nota_metodologica(story, S, bit):
 # ENSAMBLAJE
 # --------------------------------------------------------------------------
 
-def generar_pdf(ruta_salida=None):
+def generar_pdf(ruta_salida=None, capturas_dir=None):
     """Genera el informe completo y lo escribe en `ruta_salida`.
 
     Devuelve la ruta del PDF generado. No requiere que existan las capturas
     de pantalla: su ausencia se resuelve con un recuadro placeholder para que
     el informe siempre se genere completo.
+
+    `capturas_dir` permite apuntar a otra carpeta de capturas (por defecto,
+    `reports/capturas/`). Existe para que las pruebas puedan ejercitar tanto
+    el camino con evidencia como el camino sin ella sin depender de lo que
+    haya en el repositorio en ese momento ni escribir dentro de él.
     """
     ruta_salida = ruta_salida or SALIDA_PDF
     ruta_salida = str(ruta_salida)
@@ -424,7 +493,7 @@ def generar_pdf(ruta_salida=None):
                 ruta_img = None
             _seccion_pregunta(story, S, n, respuestas[n], ruta_img)
 
-        _evidencia_dashboard(story, S)
+        _evidencia_dashboard(story, S, capturas_dir)
         _plan_accion(story, S, cifras)
         _nota_metodologica(story, S, bit)
         doc.build(story)

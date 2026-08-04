@@ -20,7 +20,6 @@ from pathlib import Path
 import pandas as pd
 
 import analisis as A
-import config
 import graficos as G
 import integracion as I
 import limpieza as L
@@ -178,15 +177,20 @@ def main():
     # ----------------------------------------------------------------------
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        capturas_dir = config.REPORTS / "capturas"
 
+        # Ambos casos usan carpetas de capturas temporales en vez de
+        # reports/capturas/. Antes leían y escribían la carpeta real, de modo
+        # que el resultado de la suite dependía de si el equipo ya había
+        # tomado las capturas: en cuanto aparecieron las reales, el caso "sin
+        # evidencia" dejó de poder ejercitarse. La prueba debe verificar el
+        # comportamiento del generador, no el estado del repositorio.
         def _sin_capturas():
-            preexistentes = list(capturas_dir.glob("*.png"))
-            _assert(len(preexistentes) == 0,
-                    "hay capturas .png en reports/capturas/; esta prueba valida "
-                    "el camino sin evidencia y requiere la carpeta vacía de PNG")
+            vacio = tmp_dir / "capturas_vacias"
+            vacio.mkdir(exist_ok=True)
+            _assert(not list(vacio.glob("*.png")),
+                    "el directorio de control debía estar vacío de PNG")
             salida = tmp_dir / "sin_capturas.pdf"
-            report.generar_pdf(ruta_salida=salida)
+            report.generar_pdf(ruta_salida=salida, capturas_dir=vacio)
             _assert(_pdf_valido(salida), f"PDF inválido o vacío en {salida}")
 
         check("report.py genera el PDF con las 4 capturas ausentes (placeholders)",
@@ -194,23 +198,26 @@ def main():
 
         def _con_capturas():
             import plotly.graph_objects as go
-            creadas = []
-            try:
-                for nombre, _ in report.CAPTURAS:
-                    fig = go.Figure()
-                    fig.add_annotation(text=f"dummy {nombre}", x=0.5, y=0.5,
-                                       showarrow=False)
-                    ruta = capturas_dir / nombre
-                    fig.write_image(str(ruta), width=400, height=250)
-                    creadas.append(ruta)
-                salida = tmp_dir / "con_capturas.pdf"
-                report.generar_pdf(ruta_salida=salida)
-                _assert(_pdf_valido(salida), f"PDF inválido o vacío en {salida}")
-            finally:
-                # Limpieza obligatoria: estas son capturas de prueba, no las
-                # capturas reales que el equipo debe tomar (ver LEEME.txt).
-                for ruta in creadas:
-                    ruta.unlink(missing_ok=True)
+            con = tmp_dir / "capturas_llenas"
+            con.mkdir(exist_ok=True)
+            # Dos capturas para la primera pestaña y una para el resto: así se
+            # ejercita también el caso de varias imágenes bajo un mismo prefijo.
+            nombres = [f"{p}_1.png" for p, _ in report.PESTANAS]
+            nombres.append(f"{report.PESTANAS[0][0]}_2.png")
+            for nombre in nombres:
+                fig = go.Figure()
+                fig.add_annotation(text=f"dummy {nombre}", x=0.5, y=0.5,
+                                   showarrow=False)
+                fig.write_image(str(con / nombre), width=400, height=250)
+
+            halladas = sum(len(report.capturas_de(p, con))
+                           for p, _ in report.PESTANAS)
+            _assert(halladas == len(nombres),
+                    f"capturas_de() localizó {halladas} de {len(nombres)} imágenes")
+
+            salida = tmp_dir / "con_capturas.pdf"
+            report.generar_pdf(ruta_salida=salida, capturas_dir=con)
+            _assert(_pdf_valido(salida), f"PDF inválido o vacío en {salida}")
 
         check("report.py genera el PDF con las 4 capturas presentes", _con_capturas)
 
