@@ -27,7 +27,11 @@ reports/*.csv
 
 # El informe de hallazgos es el entregable principal del Challenge, no una
 # salida descartable: se versiona a pesar de la regla general de arriba.
-!reports/Informe_Hallazgos_TechLogistics.pdf
+# La fuente canónica del informe es LaTeX (ver README §4), de modo que el
+# archivo versionado es el compilado con pdfTeX. El PDF que produce report.py
+# (Informe_Hallazgos_TechLogistics.pdf) queda deliberadamente ignorado: es una
+# salida alternativa y no debe competir con el entregable en reports/.
+!reports/informe_challenge_2.pdf
 
 # ---------------------------------------------------------------------------
 # Sistema operativo / editores
@@ -42,6 +46,26 @@ Thumbs.db
 # un documento de la carpeta (p. ej. reports/capturas/LEEME.txt) y no deben
 # viajar al repositorio.
 .~lock.*#
+
+# ---------------------------------------------------------------------------
+# Artefactos de compilación de LaTeX
+# ---------------------------------------------------------------------------
+# El .tex fuente sí se versiona (es código); todo lo que pdflatex/latexmk
+# derivan de él, no.
+*.aux
+*.log
+*.toc
+*.out
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.bbl
+*.blg
+*.lof
+*.lot
+*.nav
+*.snm
+*.vrb
 
 # ---------------------------------------------------------------------------
 # Notas internas de coordinación del equipo, no parte de la entrega

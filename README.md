@@ -52,30 +52,39 @@ tamaño de efecto, no solo su significancia:
 
 ```
 challenge2-afj/
-├── app.py                    # Dashboard Streamlit (4 pestañas)
-├── config.py                 # Rutas, mapas de normalización, rangos, umbrales
+├── app.py                     # Dashboard Streamlit (4 pestañas)
+├── config.py                  # Rutas, mapas de normalización, rangos, umbrales
 ├── limpieza.py                # Fase 1: auditoría, Health Score, Bitácora, limpieza
 ├── integracion.py             # Fase 2: merge, SKU fantasma, variables derivadas
-├── analisis.py                 # Fase 3: pruebas estadísticas, las 5 preguntas
+├── analisis.py                # Fase 3: pruebas estadísticas, las 5 preguntas
 ├── graficos.py                # Evidencia visual de las 5 preguntas (Plotly)
-├── ai_module.py                # Asesor IA — Groq/Llama-3 con respaldo determinístico
-├── report.py                  # Genera reports/Informe_Hallazgos_TechLogistics.pdf
-├── test_logica.py              # Pruebas de pipeline, filtros límite y reporte
+├── ai_module.py               # Asesor IA — Groq/Llama-3 con respaldo determinístico
+├── report.py                  # Generador alternativo del informe en PDF (reportlab)
+├── test_logica.py             # Pruebas de pipeline, filtros límite y reporte
+├── finalizar.sh               # Script de cierre: pruebas y verificaciones de entrega
 ├── requirements.txt
-├── data/
+├── data/                      # Los 3 datasets de origen, sin modificar
 │   ├── inventario_central_v2.csv
 │   ├── transacciones_logistica_v2.csv
 │   └── feedback_clientes_v2.csv
 ├── reports/
-│   ├── capturas/
-│   │   ├── LEEME.txt          # Instrucciones para las 4 capturas del informe
-│   │   ├── 01_auditoria.png   # (a tomar por el equipo)
-│   │   ├── 02_operaciones.png # (a tomar por el equipo)
-│   │   ├── 03_cliente.png     # (a tomar por el equipo)
-│   │   └── 04_ia.png          # (a tomar por el equipo)
-│   └── Informe_Hallazgos_TechLogistics.pdf   # (generado por report.py)
-└── .streamlit/
-    └── secrets.toml.example   # Plantilla de credenciales (sin la clave real)
+│   ├── informe_challenge_2.pdf    # ENTREGABLE — Documento de Hallazgos (LaTeX)
+│   └── capturas/
+│       ├── LEEME.txt          # Convención de nombres y guion de cada captura
+│       ├── auditoria_1.png    # Pestaña de Auditoría (3 vistas)
+│       ├── auditoria_2.png
+│       ├── auditoria_3.png
+│       ├── operaciones_1.png  # Pestaña de Operaciones (3 vistas)
+│       ├── operaciones_2.png
+│       ├── operaciones_3.png
+│       ├── cliente_1.png      # Pestaña de Cliente (3 vistas)
+│       ├── cliente_2.png
+│       ├── cliente_3.png
+│       └── ia_1.png           # Pestaña de Insights de IA
+├── .streamlit/
+│   └── secrets.toml.example   # Plantilla de credenciales (sin la clave real)
+└── .devcontainer/
+    └── devcontainer.json      # Entorno reproducible para Codespaces / Dev Containers
 ```
 
 ## 4. Cómo reproducir el análisis
@@ -108,12 +117,22 @@ ella):
 streamlit run app.py
 ```
 
-**Generar el informe en PDF** (usa el mismo pipeline que el dashboard; ver
-`reports/capturas/LEEME.txt` para las capturas que respaldan la sección de
-evidencia):
+**El informe de hallazgos** entregado es `reports/informe_challenge_2.pdf`,
+compilado con LaTeX (pdfTeX). Esa es la fuente canónica del documento: es el
+PDF que se entrega y el único versionado en `reports/`. Para regenerarlo se
+recompila el fuente `.tex` del informe; las diez capturas que incrusta se
+toman del dashboard siguiendo `reports/capturas/LEEME.txt`, que documenta la
+convención de nombres (`<pestaña>_<n>.png`) y qué debe mostrar cada una.
+
+`report.py` es un **generador alternativo** del mismo informe con `reportlab`,
+construido sobre el pipeline del dashboard para que ninguna cifra se escriba a
+mano. Se conserva porque documenta cómo se derivan las cifras del informe y
+porque `test_logica.py` lo ejercita, pero su salida
+(`reports/Informe_Hallazgos_TechLogistics.pdf`) está excluida por `.gitignore`
+y **no** es el entregable:
 
 ```bash
-python report.py
+python report.py     # genera el PDF alternativo, no versionado
 ```
 
 **Correr las pruebas de lógica** (sin levantar Streamlit):
