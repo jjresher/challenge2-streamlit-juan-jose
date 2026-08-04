@@ -251,3 +251,37 @@ def crear_variables(maestra, productos):
     m["Nivel_Riesgo"] = pd.cut(m["Score_Riesgo"], [-0.01, 0.15, 0.35, 0.6, 1.01],
                                labels=["Bajo", "Medio", "Alto", "Crítico"])
     return m, p
+
+
+# --------------------------------------------------------------------------
+# AUDITORÍA
+# --------------------------------------------------------------------------
+
+def filas_marcadas(m):
+    """Aísla los registros que la limpieza modificó o dejó marcados.
+
+    Une banderas de naturaleza distinta —imputación estadística, descuadre
+    contable, SKU sin catálogo— bajo un solo criterio de inspección: son las
+    filas que un auditor querría revisar antes de confiar en una cifra
+    derivada de ellas. Ningún registro se excluyó del análisis; esto es un
+    filtro de visualización, no una segunda limpieza.
+    """
+    cols_imputado = [c for c in m.columns if c.endswith("_Imputado")]
+    mask = pd.Series(False, index=m.index)
+    motivos = pd.Series("", index=m.index)
+    for c in cols_imputado:
+        flag = m[c].fillna(False).astype(bool)
+        mask |= flag
+        motivos = motivos.where(~flag, motivos + f"{c}; ")
+    if "Stock_Descuadre" in m:
+        flag = m["Stock_Descuadre"].fillna(0) > 0
+        mask |= flag
+        motivos = motivos.where(~flag, motivos + "Stock_Descuadre; ")
+    if "SKU_Sin_Catalogo" in m:
+        flag = m["SKU_Sin_Catalogo"].fillna(False).astype(bool)
+        mask |= flag
+        motivos = motivos.where(~flag, motivos + "SKU_Sin_Catalogo; ")
+
+    out = m[mask].copy()
+    out["Motivo"] = motivos[mask].str.rstrip("; ")
+    return out

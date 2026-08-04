@@ -25,6 +25,10 @@ reports/*.pdf
 reports/*.csv
 !reports/.gitkeep
 
+# El informe de hallazgos es el entregable principal del Challenge, no una
+# salida descartable: se versiona a pesar de la regla general de arriba.
+!reports/Informe_Hallazgos_TechLogistics.pdf
+
 # ---------------------------------------------------------------------------
 # Sistema operativo / editores
 # ---------------------------------------------------------------------------
@@ -32,3 +36,14 @@ reports/*.csv
 Thumbs.db
 .vscode/
 .idea/
+.claude/
+
+# Archivos de bloqueo de LibreOffice: aparecen mientras alguien tiene abierto
+# un documento de la carpeta (p. ej. reports/capturas/LEEME.txt) y no deben
+# viajar al repositorio.
+.~lock.*#
+
+# ---------------------------------------------------------------------------
+# Notas internas de coordinación del equipo, no parte de la entrega
+# ---------------------------------------------------------------------------
+ENTREGA.md

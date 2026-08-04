@@ -1,0 +1,94 @@
+===============================================================================
+INSTRUCCIONES PARA LAS CAPTURAS DEL INFORME — TechLogistics DSS
+===============================================================================
+
+report.py arma la sección "Evidencia del Dashboard" del PDF con TODAS las
+imágenes PNG que encuentre en esta carpeta, agrupadas por pestaña del
+dashboard. No espera un número fijo de archivos: una pestaña puede aportar
+varias capturas cuando su contenido no cabe en una sola pantalla, que es
+justamente el caso de Auditoría y Operaciones.
+
+CONVENCIÓN DE NOMBRES
+-------------------------------------------------------------------------
+    <pestaña>_<n>.png
+
+donde <pestaña> es exactamente uno de estos cuatro prefijos:
+
+    auditoria     operaciones     cliente     ia
+
+y <n> es un número correlativo que empieza en 1 y define el ORDEN en que las
+capturas de esa pestaña aparecen en el PDF. Todo en minúsculas, sin tildes y
+sin espacios.
+
+Ejemplos válidos:
+    auditoria_1.png    auditoria_2.png    auditoria_3.png
+    operaciones_1.png  operaciones_2.png  operaciones_3.png
+    cliente_1.png      cliente_2.png      cliente_3.png
+    ia_1.png
+
+Si una pestaña no tiene ninguna imagen, el PDF se genera igual y pone un
+recuadro gris "Captura pendiente: <pestaña>_1.png" SOLO en esa pestaña; las
+demás conservan su evidencia. Nada se rompe por una captura faltante, pero el
+informe queda incompleto para la sustentación.
+
+Por compatibilidad, report.py también reconoce `auditoria.png` (captura única
+sin sufijo) y el esquema original `01_auditoria.png`. No hace falta renombrar
+capturas antiguas, pero para material nuevo use la convención de arriba.
+
+Las capturas se insertan respetando su proporción real: no hay que recortarlas
+a 16:9 ni a ningún tamaño concreto.
+
+CÓMO TOMARLAS
+-------------------------------------------------------------------------
+Antes de tomar cada captura: correr `streamlit run app.py`, dejar los CSV de
+data/ intactos (son los mismos que ya vienen en el repo) y NO tocar ningún
+filtro salvo el que se indica en cada paso. La idea es que la captura respalde
+exactamente el hallazgo que describe esa sección del informe, no una vista
+genérica del dashboard.
+
+-------------------------------------------------------------------------
+auditoria_*.png     Pestaña: 🔍 Auditoría
+-------------------------------------------------------------------------
+Filtros: ninguno (la pestaña de Auditoría ignora el filtro del sidebar a
+         propósito: describe la calidad de los 3 datasets completos).
+Qué mostrar, repartido en tantas capturas como haga falta:
+         - Health Score antes/después y el detalle por dimensión.
+         - Nulidad por columna antes/después y el bloque de duplicados.
+         - La tabla comparativa "Filtro IQR vs. rango de dominio" para
+           Costo_Unitario_USD con su justificación.
+         Esa combinación respalda el hallazgo de que la limpieza fue medible
+         y de que el criterio de dominio se prefirió con evidencia, no por
+         omisión del IQR.
+
+-------------------------------------------------------------------------
+operaciones_*.png   Pestaña: ⚙️ Operaciones
+-------------------------------------------------------------------------
+Filtros: ninguno aplicado (vista global, para que las cifras coincidan con
+         las citadas en el Resumen Ejecutivo del PDF).
+Qué mostrar: el resumen ejecutivo de KPIs y, seleccionando "P1" en el radio
+         de "Pregunta operativa", los KPIs de la pregunta junto con el
+         gráfico de dispersión precio vs. costo (la evidencia visual de la
+         fuga de capital). Si se quiere documentar otra pregunta operativa
+         (P2, P3 o P5), agregar una captura más con el siguiente número.
+
+-------------------------------------------------------------------------
+cliente_*.png       Pestaña: 🤝 Cliente
+-------------------------------------------------------------------------
+Filtros: ninguno aplicado.
+Qué mostrar: la torta de segmentación NPS (Detractor / Pasivo / Promotor)
+         junto con el gráfico de dispersión stock vs. NPS por producto de la
+         pregunta P4. Esa vista respalda el hallazgo de que el problema de
+         disponibilidad es de sobrestock, no de sentimiento del cliente.
+
+-------------------------------------------------------------------------
+ia_*.png            Pestaña: 🤖 Insights de IA
+-------------------------------------------------------------------------
+Filtros: ninguno aplicado.
+Qué mostrar: presionar "🔮 Generar diagnóstico" y capturar la respuesta ya
+         generada en pantalla (con GROQ_API_KEY configurada, para que se vea
+         el diagnóstico del modelo y no el respaldo determinístico).
+
+===============================================================================
+Tras agregar o cambiar capturas, regenerar el informe con:
+    python report.py
+===============================================================================
