@@ -23,10 +23,33 @@ def cargar(nombre):
     Convertir tipos al leer haría que pandas descarte errores en silencio, y el
     objetivo de la auditoría es justamente contarlos.
     """
+    if nombre not in config.ARCHIVOS:
+        raise KeyError(
+            f"Dataset '{nombre}' no está declarado en config.ARCHIVOS "
+            f"(disponibles: {', '.join(config.ARCHIVOS)}).")
+
     ruta = config.DATA / config.ARCHIVOS[nombre]
     if not ruta.exists():
-        raise FileNotFoundError(f"Falta {ruta}. Copie los CSV en data/.")
-    df = pd.read_csv(ruta, dtype=str, keep_default_na=False, na_values=config.NULOS)
+        raise FileNotFoundError(
+            f"Falta el archivo de datos '{config.ARCHIVOS[nombre]}' del dataset "
+            f"'{nombre}'. Se esperaba en: {ruta}. Copie los tres CSV originales "
+            f"en la carpeta data/ antes de ejecutar el pipeline.")
+
+    # El CSV es la única entrada del pipeline y llega de un sistema externo: un
+    # archivo truncado o con codificación distinta debe explicarse por su
+    # nombre, no como un ParserError sin contexto a mitad de la auditoría.
+    try:
+        df = pd.read_csv(ruta, dtype=str, keep_default_na=False,
+                         na_values=config.NULOS)
+    except pd.errors.EmptyDataError as e:
+        raise ValueError(f"El archivo {ruta} está vacío o no tiene encabezados.") from e
+    except pd.errors.ParserError as e:
+        raise ValueError(
+            f"El archivo {ruta} no se pudo interpretar como CSV: {e}") from e
+    except UnicodeDecodeError as e:
+        raise ValueError(
+            f"El archivo {ruta} no está codificado en UTF-8: {e}") from e
+
     df.columns = [c.strip() for c in df.columns]
     return df
 

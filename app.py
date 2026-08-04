@@ -54,7 +54,25 @@ def ejecutar_pipeline():
     }
 
 
-datos = ejecutar_pipeline()
+# El pipeline es la única dependencia dura del dashboard: si la carga o el
+# parseo de los CSV falla, no hay nada que renderizar. Se atrapa aquí —en el
+# punto de llamada y no dentro de la función cacheada— para que el mensaje se
+# vuelva a dibujar en cada rerun en vez de quedar congelado en la caché.
+try:
+    datos = ejecutar_pipeline()
+except (FileNotFoundError, ValueError, KeyError) as e:
+    st.error(f"**No se pudieron cargar los datos de origen.**\n\n{e}")
+    st.caption("Verifique que los tres CSV originales estén en la carpeta "
+               "`data/` con los nombres declarados en `config.ARCHIVOS`.")
+    st.stop()
+except Exception as e:  # noqa: BLE001 — el traceback crudo no le sirve al usuario
+    st.error(f"**El pipeline de datos falló durante el procesamiento.**\n\n"
+             f"`{type(e).__name__}: {e}`")
+    st.caption("Es un error inesperado del pipeline, no de los archivos de "
+               "entrada. Revise el detalle en la consola de ejecución.")
+    st.exception(e)
+    st.stop()
+
 maestra = datos["maestra"]
 
 # --------------------------------------------------------------------------

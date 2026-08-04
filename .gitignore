@@ -25,6 +25,10 @@ reports/*.pdf
 reports/*.csv
 !reports/.gitkeep
 
+# El informe de hallazgos es el entregable principal del Challenge, no una
+# salida descartable: se versiona a pesar de la regla general de arriba.
+!reports/Informe_Hallazgos_TechLogistics.pdf
+
 # ---------------------------------------------------------------------------
 # Sistema operativo / editores
 # ---------------------------------------------------------------------------
