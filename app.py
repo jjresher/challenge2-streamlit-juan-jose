@@ -42,15 +42,20 @@ def ejecutar_pipeline():
     iqr_costo = L.comparar_iqr_vs_dominio(
         crudos["inventario"]["Costo_Unitario_USD"],
         config.RANGOS["inventario"]["Costo_Unitario_USD"])
-    duplicados_feedback = int(
+    duplicados_feedback_afectados = int(
         crudos["feedback"]["Feedback_ID"].duplicated(keep=False).sum())
+    duplicados_feedback_excedentes = int(
+        crudos["feedback"]["Feedback_ID"].duplicated().sum())
+    outliers = L.resumen_outliers_dominio(crudos)
     marcadas = I.filas_marcadas(maestra)
 
     return {
         "antes": antes, "despues": despues, "bitacora": bit,
         "maestra": maestra, "productos": productos, "reporte": rep,
         "respuestas": respuestas, "nulidad": nulidad, "iqr_costo": iqr_costo,
-        "duplicados_feedback": duplicados_feedback, "marcadas": marcadas,
+        "duplicados_feedback_afectados": duplicados_feedback_afectados,
+        "duplicados_feedback_excedentes": duplicados_feedback_excedentes,
+        "outliers": outliers, "marcadas": marcadas,
     }
 
 
@@ -117,6 +122,17 @@ if isinstance(rango_fechas, (tuple, list)) and len(rango_fechas) == 2:
     ini, fin = pd.Timestamp(rango_fechas[0]), pd.Timestamp(rango_fechas[1])
     f = f[f["Fecha_Venta"].between(ini, fin)]
 
+# Las respuestas, pruebas y tablas deben usar exactamente el mismo universo que
+# las figuras. La vista de producto conserva los SKU sin ventas que pertenecen
+# a las categorías/bodegas seleccionadas y recalcula su rotación con ``f``.
+productos_f = datos["productos"].copy()
+if categorias:
+    productos_f = productos_f[productos_f["Categoria"].isin(categorias)]
+if bodegas:
+    productos_f = productos_f[productos_f["Bodega_Origen"].isin(bodegas)]
+productos_f = I.actualizar_productos_filtrados(productos_f, f)
+respuestas_f = A.responder(f, productos_f, datos["reporte"])
+
 st.sidebar.divider()
 st.sidebar.metric("Transacciones filtradas", f"{len(f):,} / {len(maestra):,}")
 st.sidebar.divider()
@@ -143,6 +159,10 @@ def _render_pregunta(q, n, subset):
     """
     st.header(f"P{n}. {q['titulo']}")
     st.caption(q["pregunta"])
+    if subset.empty:
+        st.info("Ningún registro coincide con los filtros; no se muestran KPIs ni "
+                "conclusiones globales fuera de contexto.")
+        return
 
     cols = st.columns(len(q["kpis"]))
     for col, (k, v) in zip(cols, q["kpis"].items()):
@@ -261,8 +281,10 @@ with tab_auditoria:
     st.divider()
     st.subheader("Registros duplicados")
     st.warning(
-        f"El dataset de feedback contiene **{datos['duplicados_feedback']} registros** "
-        "que comparten `Feedback_ID` con al menos otro registro. **No se eliminaron.** "
+        f"El dataset de feedback contiene **{datos['duplicados_feedback_excedentes']} "
+        "identificadores excedentes** y **"
+        f"{datos['duplicados_feedback_afectados']} registros afectados** por una "
+        "colisión de `Feedback_ID`. **No se eliminaron.** "
         "El contenido difiere en cada campo sustantivo (rating, comentario, NPS): son "
         "opiniones reales de clientes con una clave mal asignada en el sistema de "
         "origen, no la misma fila repetida dos veces. Eliminarlas por clave duplicada "
@@ -273,12 +295,9 @@ with tab_auditoria:
     st.divider()
     st.subheader("Magnitud de los valores fuera de dominio (outliers)")
     st.caption(
-        "Extraído directamente de la bitácora, no recalculado: cada fila es una "
-        "columna donde se detectaron valores fuera de su rango de negocio válido.")
-    out_bit = datos["bitacora"].df()
-    out_bit = out_bit[out_bit["Problema"].str.contains("fuera del rango", na=False)]
-    st.dataframe(out_bit[["Dataset", "Columna", "Problema", "Filas"]],
-                width="stretch", hide_index=True)
+        "Cada fila muestra el conteo y la magnitud observada antes de limpiar: "
+        "mínimo, máximo y distancia máxima frente al dominio permitido.")
+    st.dataframe(datos["outliers"], width="stretch", hide_index=True)
 
     st.divider()
     st.subheader("Filtro IQR vs. rango de dominio — Costo_Unitario_USD")
@@ -293,8 +312,9 @@ with tab_auditoria:
     ])
     st.dataframe(tabla_iqr, width="stretch", hide_index=True)
     st.info(
-        "**Por qué el proyecto usa el rango de dominio y no el IQR.** El IQR es un "
-        "criterio puramente estadístico, ciego al significado de negocio: sus cotas "
+        "**Por qué el proyecto combina IQR y rango de dominio.** El IQR solicitado "
+        "por la Guía se aplica al costo para detectar el extremo superior. El rango "
+        "de negocio complementa ese control: sus cotas "
         "se ajustan a la forma de la muestra observada, no a lo que un producto "
         "puede costar legítimamente. En este dataset la cota inferior del IQR es "
         f"negativa (US$ {iqr['iqr_bajo']:,.2f}), tan permisiva que no detecta el "
@@ -304,9 +324,9 @@ with tab_auditoria:
         "accesorios económicos con equipos de gama alta, el IQR puede marcar como "
         "atípico un producto legítimamente caro, o —como ocurre aquí— dejar pasar "
         "un error real de captura porque la mezcla de categorías infla "
-        "artificialmente la dispersión. El rango de dominio no tiene ese problema "
-        "porque no depende de la forma de la muestra, sino del conocimiento del "
-        "negocio sobre lo que es posible.")
+        "artificialmente la dispersión. Usar ambos criterios evita que un error real "
+        "pase inadvertido y deja explícita la diferencia entre anomalía estadística "
+        "y valor imposible para el negocio.")
 
     st.divider()
     with st.expander("📋 Ver registros excluidos/corregidos (marcados por la limpieza)"):
@@ -329,7 +349,9 @@ with tab_operaciones:
     st.subheader("Resumen ejecutivo (filtro activo)")
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Ingreso facturado", f"US$ {f['Ingreso'].sum():,.0f}")
-    c2.metric("Margen (costeable)", f"US$ {f['Margen'].sum():,.0f}")
+    margen_costeable = f["Margen"].dropna()
+    c2.metric("Margen (costeable)",
+              f"US$ {margen_costeable.sum():,.0f}" if len(margen_costeable) else "—")
     tasa_neg = f["Margen_Negativo"].dropna().mean()
     c3.metric("Ventas con margen negativo",
               f"{tasa_neg:.1%}" if pd.notna(tasa_neg) else "—")
@@ -358,7 +380,7 @@ with tab_operaciones:
     st.divider()
     n_op = st.radio("Pregunta operativa", [1, 2, 3, 5], horizontal=True,
                     format_func=lambda i: f"P{i}", key="radio_operaciones")
-    _render_pregunta(datos["respuestas"][n_op], n_op, f)
+    _render_pregunta(respuestas_f[n_op], n_op, f)
 
     st.divider()
     st.subheader("Tabla filtrada")
@@ -389,7 +411,7 @@ with tab_cliente:
         st.info("Sin datos de NPS suficientes para segmentar en el filtro actual.")
 
     st.divider()
-    _render_pregunta(datos["respuestas"][4], 4, f)
+    _render_pregunta(respuestas_f[4], 4, f)
 
 # ---- TAB 4: INSIGHTS DE IA ----
 with tab_ia:

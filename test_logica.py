@@ -19,18 +19,26 @@ from pathlib import Path
 
 import pandas as pd
 
+import ai_module
 import analisis as A
 import graficos as G
 import integracion as I
 import limpieza as L
 import report
 
+# Windows puede iniciar la consola en CP-1252; las etiquetas de las pruebas
+# contienen caracteres Unicode y no deben convertir un PASS en un falso FAIL.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 ESPERADOS_HEALTH = {
     "inventario": (83.64, 100.0),
     "transacciones": (89.2, 95.62),
-    "feedback": (87.83, 100.0),
+    "feedback": (86.16, 100.0),
 }
 
 
@@ -139,8 +147,8 @@ def main():
 
     check("Shape de la tabla maestra es (10000, 52)",
           lambda: _assert(maestra.shape == (10000, 52), f"obtenido {maestra.shape}"))
-    check("Shape de productos es (2980, 21)",
-          lambda: _assert(productos.shape == (2980, 21), f"obtenido {productos.shape}"))
+    check("Shape de productos es (2980, 23)",
+          lambda: _assert(productos.shape == (2980, 23), f"obtenido {productos.shape}"))
 
     for n, (esp_a, esp_d) in ESPERADOS_HEALTH.items():
         check(f"Health Score '{n}' antes ≈ {esp_a}",
@@ -156,6 +164,31 @@ def main():
           lambda: _assert(
               (bit.df()["Problema"] == "Control de fechas futuras").sum() == 2,
               "no se registraron los 2 controles esperados (inventario y transacciones)"))
+    check("Health Score penaliza las 500 colisiones excedentes de Feedback_ID",
+          lambda: _assert(antes["feedback"][1]["Unicidad"] < 100,
+                          str(antes["feedback"][1])))
+    check("Duplicados de feedback distingue 500 excedentes y 969 afectados",
+          lambda: _assert(
+              crudos["feedback"]["Feedback_ID"].duplicated().sum() == 500 and
+              crudos["feedback"]["Feedback_ID"].duplicated(keep=False).sum() == 969))
+    check("Outliers reportan conteo y magnitud",
+          lambda: _assert(
+              {"Mínimo observado", "Máximo observado", "Exceso máximo"}.issubset(
+                  L.resumen_outliers_dominio(crudos).columns)))
+
+    def _fecha_futura_se_anula():
+        alterados = {k: v.copy() for k, v in crudos.items()}
+        alterados["transacciones"].loc[0, "Fecha_Venta"] = "31/12/2099"
+        alterados["inventario"].loc[0, "Ultima_Revision"] = "2099-12-31"
+        corregidos, bit_futuro = L.limpiar(alterados)
+        _assert(pd.isna(corregidos["transacciones"].loc[0, "Fecha_Venta"]))
+        _assert(pd.isna(corregidos["inventario"].loc[0, "Ultima_Revision"]))
+        _assert(bit_futuro.df().loc[
+            bit_futuro.df()["Problema"] == "Control de fechas futuras", "Filas"
+        ].sum() == 2)
+
+    check("Fechas futuras reales se anulan y quedan registradas",
+          _fecha_futura_se_anula)
     check("Las 5 preguntas responden sin excepción",
           lambda: _assert(set(respuestas.keys()) == {1, 2, 3, 4, 5}, str(respuestas.keys())))
 
@@ -171,6 +204,24 @@ def main():
         for n_preg, (titulo, fn_fig) in G.FIGURAS.items():
             check(f"  Gráfico P{n_preg} ({titulo}) sobre '{etiqueta}'",
                   lambda subset=subset, fn_fig=fn_fig: fn_fig(subset))
+
+        def _respuestas_filtradas(subset=subset):
+            prod_f = I.actualizar_productos_filtrados(productos, subset)
+            resp_f = A.responder(subset, prod_f, rep)
+            _assert(set(resp_f) == {1, 2, 3, 4, 5})
+            esperado = int(subset["Margen"].notna().sum())
+            obtenido = int(resp_f[1]["kpis"]["Transacciones costeables"].replace(",", ""))
+            _assert(obtenido == esperado, f"P1 usa {obtenido}; filtro contiene {esperado}")
+
+        check(f"  Respuestas P1-P5 respetan el filtro '{etiqueta}'",
+              _respuestas_filtradas)
+
+    sin_clave = [maestra, maestra[maestra["Categoria"] == "No Catalogado"],
+                 maestra.iloc[0:0]]
+    for etiqueta, subset in zip(["global", "sin catálogo", "vacío"], sin_clave):
+        check(f"IA de respaldo tolera filtro {etiqueta}",
+              lambda subset=subset: _assert(
+                  isinstance(ai_module._respaldo(subset), str)))
 
     # ----------------------------------------------------------------------
     # 4. report.py CON Y SIN CAPTURAS

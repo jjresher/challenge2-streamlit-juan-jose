@@ -156,6 +156,71 @@ def usd(x):
     return f"US$ {x:,.0f}" if pd.notna(x) else "—"
 
 
+def _pct(numerador, denominador):
+    """Divide sin fabricar porcentajes cuando el filtro no deja observaciones."""
+    return float(numerador / denominador) if denominador else np.nan
+
+
+def _fmt_pct(valor, decimales=1):
+    return f"{valor:.{decimales}%}" if pd.notna(valor) else "—"
+
+
+def _valor(prueba, clave, defecto=np.nan):
+    """Lee una salida estadística incluso cuando la muestra fue insuficiente."""
+    return prueba.get(clave, defecto)
+
+
+def _correlaciones_por_grupo(df, columnas):
+    """Calcula entrega-NPS para cada ciudad, bodega o ruta con muestra suficiente."""
+    filas = []
+    base = df.dropna(subset=["Tiempo_Entrega_Real", "NPS", *columnas])
+    for clave, grupo in base.groupby(columnas, observed=True):
+        t = correlacion(grupo["Tiempo_Entrega_Real"], grupo["NPS"], str(clave))
+        if t["n"] < config.N_MINIMO:
+            continue
+        valores = clave if isinstance(clave, tuple) else (clave,)
+        fila = dict(zip(columnas, valores))
+        fila.update({
+            "n": t["n"], "r": t.get("r"), "p-valor": t.get("p"),
+            "Magnitud": t.get("magnitud", "—"),
+            "Significativo": "Sí" if t.get("significativo") else "No",
+        })
+        filas.append(fila)
+    columnas_salida = [*columnas, "n", "r", "p-valor", "Magnitud", "Significativo"]
+    resultado = pd.DataFrame(filas, columns=columnas_salida)
+    if not resultado.empty:
+        resultado = resultado.sort_values("r", key=lambda s: s.abs(), ascending=False)
+    return resultado
+
+
+def _fantasmas_del_filtro(m, rep):
+    """Resume únicamente los SKU no catalogados presentes en el filtro activo."""
+    huerfanos = m[m["SKU_Sin_Catalogo"].fillna(False).astype(bool)]
+    skus = sorted(huerfanos["SKU_ID"].dropna().unique())
+    base = rep.get("fantasmas", {})
+    if not skus:
+        return {
+            "n": 0, "skus": [], "veredicto": "Sin SKU fantasma en el filtro",
+            "rango_inventario": base.get("rango_inventario", "—"),
+            "rango_fantasma": "—", "solapamiento": 0.0,
+            "razon": "El filtro activo no contiene ventas de SKU sin catálogo.",
+        }
+
+    numeros = pd.to_numeric(pd.Series(skus).str.extract(r"(\d+)$")[0], errors="coerce")
+    rango = (int(numeros.min()), int(numeros.max())) if numeros.notna().any() else "—"
+    return {
+        "n": len(skus), "skus": skus,
+        "veredicto": base.get("veredicto", "SKU sin catálogo"),
+        "rango_inventario": base.get("rango_inventario", "—"),
+        "rango_fantasma": rango,
+        "solapamiento": base.get("solapamiento", 0.0),
+        "razon": (
+            f"El filtro contiene {len(skus):,} SKU sin catálogo, dentro del patrón "
+            "de productos nuevos identificado en el análisis global."
+        ),
+    }
+
+
 # --------------------------------------------------------------------------
 # LAS CINCO PREGUNTAS
 # --------------------------------------------------------------------------
@@ -179,21 +244,40 @@ def responder(m, p, rep):
     real = cost[cost["Reconocimiento"] == "Realizado"]
     perdida_real = abs(real.loc[real["Margen_Negativo"].fillna(False), "Margen"].sum())
 
-    q = cost.assign(Q=pd.qcut(cost["Precio_Venta_Final"], 5,
-                              labels=["Q1 más barato", "Q2", "Q3", "Q4", "Q5 más caro"]))
+    if len(cost) and cost["Precio_Venta_Final"].nunique() > 1:
+        n_q = min(5, cost["Precio_Venta_Final"].nunique(), len(cost))
+        q = cost.assign(Q=pd.qcut(cost["Precio_Venta_Final"], n_q,
+                                  duplicates="drop"))
+    else:
+        q = cost.assign(Q="Selección única")
     por_q = q.groupby("Q", observed=True).agg(
         Trx=("Transaccion_ID", "count"), Precio=("Precio_Venta_Final", "mean"),
         Costo=("Costo_Unitario_USD", "mean"),
         Tasa_Negativa=("Margen_Negativo", "mean"),
         Perdida=("Margen", lambda s: abs(s[s < 0].sum()))).round(2).reset_index()
-    conc = por_q["Perdida"].iloc[:2].sum() / por_q["Perdida"].sum()
+    perdida_quintiles = por_q["Perdida"].sum() if "Perdida" in por_q else 0
+    conc = _pct(por_q["Perdida"].iloc[:2].sum(), perdida_quintiles)
+
+    por_sku = neg.groupby("SKU_ID", as_index=False).agg(
+        Transacciones=("Transaccion_ID", "count"),
+        Unidades=("Cantidad_Vendida", "sum"),
+        Ingreso=("Ingreso", "sum"),
+        Perdida=("Margen", lambda s: abs(s.sum())),
+        Canal_Principal=("Canal_Venta", lambda s: s.mode().iloc[0] if not s.mode().empty else "—"),
+    ).sort_values("Perdida", ascending=False).head(20).round(2)
 
     t_canal = chi2(cost.assign(S=np.where(cost["Margen_Negativo"].fillna(False),
                                           "Negativo", "Positivo")),
                    "Canal_Venta", "S", "Canal de venta vs signo del margen")
     t_quintil = chi2(q.assign(S=np.where(q["Margen_Negativo"].fillna(False),
-                                         "Negativo", "Positivo")),
-                     "Q", "S", "Quintil de precio vs signo del margen")
+                                          "Negativo", "Positivo")),
+                      "Q", "S", "Quintil de precio vs signo del margen")
+
+    tasa_negativa = _pct(len(neg), len(cost))
+    primera_tasa = por_q["Tasa_Negativa"].iloc[0] if len(por_q) else np.nan
+    ultima_tasa = por_q["Tasa_Negativa"].iloc[-1] if len(por_q) else np.nan
+    canal_mag = t_canal.get("magnitud", "no estimable")
+    quintil_mag = t_quintil.get("magnitud", "no estimable")
 
     R[1] = {
         "titulo": "Fuga de Capital y Rentabilidad",
@@ -201,37 +285,40 @@ def responder(m, p, rep):
                     "por volumen o falla de precios en el canal Online?",
         "kpis": {
             "Transacciones costeables": f"{len(cost):,}",
-            "Con margen negativo": f"{len(neg):,} ({len(neg)/len(cost):.1%})",
+            "Con margen negativo": f"{len(neg):,} ({_fmt_pct(tasa_negativa)})",
             "Pérdida sobre lo facturado": usd(perdida),
             "Pérdida sobre lo realizado": usd(perdida_real),
-            "Concentración en los 2 quintiles baratos": f"{conc:.1%}",
+            "Concentración en los 2 quintiles baratos": _fmt_pct(conc),
         },
-        "tablas": {"Margen negativo por quintil de precio": por_q},
+        "tablas": {
+            "SKUs con mayor pérdida acumulada": por_sku,
+            "Margen negativo por quintil de precio": por_q,
+        },
         "pruebas": [t_quintil, t_canal],
         "hallazgo": (
-            f"El {len(neg)/len(cost):.1%} de las ventas costeables se vende bajo su "
+            f"El {_fmt_pct(tasa_negativa)} de las ventas costeables se vende bajo su "
             f"costo. La causa no es el canal Online —esa asociación es "
-            f"{t_canal['magnitud']}, V={t_canal['r']}— sino el nivel de precio: la "
+            f"{canal_mag}, V={t_canal.get('r', '—')}— sino el nivel de precio: la "
             f"tasa de margen negativo cae de "
-            f"{por_q['Tasa_Negativa'].iloc[0]:.1%} en el quintil más barato a "
-            f"{por_q['Tasa_Negativa'].iloc[-1]:.1%} en el más caro, y el {conc:.1%} "
+            f"{_fmt_pct(primera_tasa)} en el quintil más barato a "
+            f"{_fmt_pct(ultima_tasa)} en el más caro, y el {_fmt_pct(conc)} "
             f"de la pérdida se concentra en los dos quintiles de menor precio."),
         "interpretacion": (
             f"Las ventas con margen negativo tienen precio medio de "
             f"{usd(neg['Precio_Venta_Final'].mean())} frente a un costo unitario "
             f"medio de {usd(neg['Costo_Unitario_USD'].mean())}: se venden productos "
             f"costosos a precios de producto económico. El gradiente monótono "
-            f"({t_quintil['magnitud']}, V={t_quintil['r']}) descarta el azar: el "
+            f"({quintil_mag}, V={t_quintil.get('r', '—')}) describe la relación: el "
             f"precio se fija por posicionamiento comercial sin consultar el costo."),
         "impacto": (
             f"Pérdida de {usd(perdida)} sobre lo facturado, de la cual "
             f"{usd(perdida_real)} corresponde a mercancía efectivamente entregada. "
-            f"Los dos quintiles más económicos concentran el {conc:.1%} de la fuga."),
+            f"Los dos quintiles más económicos concentran el {_fmt_pct(conc)} de la fuga."),
         "recomendaciones": [
             "Validar un precio mínimo (costo total más margen objetivo) en el "
             "momento de la cotización. Control preventivo en el sistema, no "
             "revisión periódica: la evidencia muestra que el problema es sistemático.",
-            f"Priorizar el segmento de bajo valor, donde se concentra el {conc:.1%} "
+            f"Priorizar el segmento de bajo valor, donde se concentra el {_fmt_pct(conc)} "
             f"de la pérdida. La gama alta no requiere intervención.",
             "Auditar la fórmula de costeo: verificar si el costo unitario incluye "
             "flete, aranceles y almacenamiento.",
@@ -257,14 +344,13 @@ def responder(m, p, rep):
                          "Tiempo de entrega vs NPS (global)")
     t_ciudad = anova(con_nps, "NPS", "Ciudad_Destino", "NPS por ciudad")
 
-    por_ciudad = []
-    for c, g in con_nps.groupby("Ciudad_Destino", observed=True):
-        t = correlacion(g["Tiempo_Entrega_Real"], g["NPS"], str(c))
-        if t["n"] >= config.N_MINIMO:
-            por_ciudad.append({"Ciudad": c, "n": t["n"], "r": t["r"],
-                               "p-valor": t["p"], "Magnitud": t["magnitud"],
-                               "Significativo": "Sí" if t["significativo"] else "No"})
-    por_ciudad = pd.DataFrame(por_ciudad).sort_values("r", key=abs, ascending=False)
+    por_ciudad = _correlaciones_por_grupo(con_nps, ["Ciudad_Destino"])
+    por_bodega = _correlaciones_por_grupo(con_nps, ["Bodega_Origen"])
+    por_ruta_corr = _correlaciones_por_grupo(
+        con_nps, ["Bodega_Origen", "Ciudad_Destino"])
+    n_significativas = sum(
+        int((tabla["Significativo"] == "Sí").sum())
+        for tabla in (por_ciudad, por_bodega, por_ruta_corr) if not tabla.empty)
 
     ops = m.dropna(subset=["Brecha_Entrega"])
     rutas = ops.assign(I=~ops["Cumple_Promesa"].fillna(True)).groupby(
@@ -274,38 +360,56 @@ def responder(m, p, rep):
     rutas = rutas[rutas["Envios"] >= config.N_MINIMO].sort_values(
         "Brecha", ascending=False).round(2)
     cumple = m["Cumple_Promesa"].dropna().mean()
+    brecha_media = m["Brecha_Entrega"].mean()
+    r_global = t_glob.get("r", np.nan)
+    p_global = t_glob.get("p", np.nan)
+    mde_global = t_glob.get("mde", np.nan)
+    conclusion_p2 = (
+        f"El filtro revela {n_significativas} asociación(es) significativa(s) por "
+        "zona. Deben revisarse sus tamaños de efecto y su estabilidad antes de "
+        "cambiar de operador."
+        if n_significativas else
+        "La correlación buscada no aparece en ciudades, bodegas ni rutas con muestra "
+        "suficiente. El cuello de botella medible está en el incumplimiento de la "
+        "promesa y en la calidad del instrumento de satisfacción."
+    )
 
     R[2] = {
         "titulo": "Crisis Logística y Cuellos de Botella",
         "pregunta": "¿Dónde es más fuerte la correlación entre tiempo de entrega y "
                     "NPS bajo? ¿Qué zona requiere cambio de operador?",
         "kpis": {
-            "Correlación entrega-NPS": f"r = {t_glob['r']}",
-            "Valor-p": f"{t_glob['p']}",
-            "Efecto mínimo detectable": f"r = {t_glob['mde']}",
-            "Ciudades con correlación significativa": "0",
-            "Brecha media de entrega": f"{m['Brecha_Entrega'].mean():+.2f} días",
-            "Cumplimiento de promesa": f"{cumple:.1%}",
+            "Correlación entrega-NPS": f"r = {r_global}" if pd.notna(r_global) else "—",
+            "Valor-p": f"{p_global}" if pd.notna(p_global) else "—",
+            "Efecto mínimo detectable": f"r = {mde_global}" if pd.notna(mde_global) else "—",
+            "Grupos significativos (ciudad/bodega/ruta)": f"{n_significativas}",
+            "Brecha media de entrega": (
+                f"{brecha_media:+.2f} días" if pd.notna(brecha_media) else "—"),
+            "Cumplimiento de promesa": _fmt_pct(cumple),
         },
-        "tablas": {"Correlación entrega-NPS por ciudad": por_ciudad,
-                   "Ranking operativo por ruta": rutas.head(10)},
+        "tablas": {
+            "Correlación entrega-NPS por ciudad": por_ciudad,
+            "Correlación entrega-NPS por bodega": por_bodega,
+            "Correlación entrega-NPS por ruta": por_ruta_corr,
+            "Ranking operativo por ruta": rutas.head(10),
+        },
         "pruebas": [t_glob, t_ciudad],
         "hallazgo": (
-            f"No existe relación entre tiempo de entrega y NPS: r={t_glob['r']}, "
-            f"p={t_glob['p']} sobre {t_glob['n']:,} observaciones, y ninguna ciudad "
-            f"alcanza significancia. La pregunta no tiene respuesta afirmativa: no "
-            f"hay una zona donde la correlación sea más fuerte porque no hay "
-            f"correlación en ninguna parte."),
+            f"La relación global entrega-NPS es r={r_global}, p={p_global} sobre "
+            f"{t_glob['n']:,} observaciones. En el filtro activo se detectan "
+            f"{n_significativas} asociaciones significativas al revisar ciudades, "
+            f"bodegas y rutas; las tablas muestran toda la evidencia disponible."),
         "interpretacion": (
             f"Que el NPS no reaccione a un retraso medio de "
-            f"{m['Brecha_Entrega'].mean():+.1f} días admite dos lecturas, ambas "
+            f"{brecha_media:+.1f} días admite dos lecturas, ambas "
             f"graves: o la encuesta se captura desvinculada de la experiencia de "
             f"entrega, o el indicador no refleja la opinión real del cliente. En "
             f"cualquier caso, TechLogistics decide sobre servicio con un instrumento "
             f"averiado. Mientras tanto las métricas operativas sí discriminan: el "
-            f"cumplimiento de promesa global es de solo {cumple:.1%}."),
+            f"cumplimiento de promesa del filtro es de solo {_fmt_pct(cumple)}."),
         "impacto": (
-            f"El {1-cumple:.1%} de las entregas incumple el plazo. El costo mayor es "
+            f"El {_fmt_pct(1-cumple if pd.notna(cumple) else np.nan)} de las entregas "
+            f"incumple el plazo. El costo mayor es "
             f"indirecto: toda inversión en servicio que se justifique con el NPS "
             f"carece de criterio de éxito verificable."),
         "recomendaciones": [
@@ -318,28 +422,33 @@ def responder(m, p, rep):
              f"{rutas.iloc[0]['Ciudad_Destino']}, con la mayor brecha media "
              f"({rutas.iloc[0]['Brecha']:+.1f} días)." if len(rutas) else
              "Construir el ranking de rutas cuando haya observaciones suficientes."),
-            "No cambiar de operador en ninguna zona con la evidencia actual.",
+            ("Validar las asociaciones zonales significativas antes de cambiar de operador."
+             if n_significativas else
+             "No cambiar de operador en ninguna zona con la evidencia actual."),
         ],
-        "conclusion": (
-            "La correlación buscada no existe y el diseño tenía potencia para "
-            "afirmarlo. El cuello de botella no está en una ciudad sino en el "
-            "sistema de medición de satisfacción. Recomendar un cambio de operador "
-            "con esta evidencia sería comprometer capital sobre ruido."),
+        "conclusion": conclusion_p2,
         "advertencia": (
             f"El hallazgo nulo no proviene de muestra insuficiente: con "
-            f"n={t_glob['n']:,} el diseño detectaba efectos desde {t_glob['mde']}, y "
-            f"el valor observado ({t_glob['r']}) es varias veces menor."),
+            f"n={t_glob['n']:,} el diseño detectaba efectos desde {mde_global}; el "
+            f"valor observado fue {r_global}."),
     }
 
     # ---- P3: Venta invisible ----
     sc = m["SKU_Sin_Catalogo"].fillna(False).astype(bool)
     huerf = m[sc]
     total, riesgo = m["Ingreso"].sum(), huerf["Ingreso"].sum()
-    fant = rep["fantasmas"]
+    fant = _fantasmas_del_filtro(m, rep)
+    pct_riesgo = _pct(riesgo, total)
+    pct_huerfanas = _pct(len(huerf), len(m))
+    realizado = m["Ingreso_Realizado"].sum()
+    perdido = m["Ingreso_Perdido"].sum()
+    pct_realizado = _pct(realizado, total)
+    pct_perdido = _pct(perdido, total)
 
     reconoc = m.groupby("Reconocimiento", observed=True)["Ingreso"].agg(
         ["sum", "count"]).reset_index()
-    reconoc["% del total"] = (reconoc["sum"] / total * 100).round(2)
+    reconoc["% del total"] = (
+        (reconoc["sum"] / total * 100).round(2) if total else np.nan)
     reconoc.columns = ["Estado contable", "Ingreso USD", "Transacciones", "% del total"]
 
     R[3] = {
@@ -348,13 +457,13 @@ def responder(m, p, rep):
                     "maestro? ¿Qué porcentaje del ingreso está en riesgo?",
         "kpis": {
             "Ingreso total facturado": usd(total),
-            "Sin control de inventario": f"{usd(riesgo)} ({riesgo/total:.2%})",
-            "Transacciones afectadas": f"{len(huerf):,} ({len(huerf)/len(m):.2%})",
+            "Sin control de inventario": f"{usd(riesgo)} ({_fmt_pct(pct_riesgo, 2)})",
+            "Transacciones afectadas": f"{len(huerf):,} ({_fmt_pct(pct_huerfanas, 2)})",
             "SKUs no catalogados": f"{fant['n']:,}",
-            "Ingreso realizado (entregado)": f"{usd(m['Ingreso_Realizado'].sum())} "
-                                             f"({m['Ingreso_Realizado'].sum()/total:.2%})",
-            "Ingreso perdido o reversado": f"{usd(m['Ingreso_Perdido'].sum())} "
-                                           f"({m['Ingreso_Perdido'].sum()/total:.2%})",
+            "Ingreso realizado (entregado)": f"{usd(realizado)} "
+                                             f"({_fmt_pct(pct_realizado, 2)})",
+            "Ingreso perdido o reversado": f"{usd(perdido)} "
+                                           f"({_fmt_pct(pct_perdido, 2)})",
             "Margen calculable sobre estas ventas": "0 % — costo desconocido",
         },
         "tablas": {
@@ -369,12 +478,12 @@ def responder(m, p, rep):
         "pruebas": [chi2(m.assign(C=np.where(sc, "No", "Sí")), "Canal_Venta", "C",
                          "Canal de venta vs SKU catalogado")],
         "hallazgo": (
-            f"{usd(riesgo)} —el {riesgo/total:.2%} del ingreso— proviene de "
+            f"{usd(riesgo)} —el {_fmt_pct(pct_riesgo, 2)} del ingreso— proviene de "
             f"{len(huerf):,} transacciones sobre {fant['n']:,} SKUs inexistentes en "
             f"el maestro. El ingreso es medible; el margen es estructuralmente "
             f"incalculable. A ello se suma un hallazgo mayor: solo el "
-            f"{m['Ingreso_Realizado'].sum()/total:.2%} del ingreso está confirmado "
-            f"como entregado, y el {m['Ingreso_Perdido'].sum()/total:.2%} está "
+            f"{_fmt_pct(pct_realizado, 2)} del ingreso está confirmado "
+            f"como entregado, y el {_fmt_pct(pct_perdido, 2)} está "
             f"perdido o reversado."),
         "interpretacion": (
             f"{fant['razon']} Sobre estas ventas no puede calcularse utilidad ni "
@@ -383,13 +492,13 @@ def responder(m, p, rep):
             f"inexistente sobre {usd(riesgo)}, y asumir cero habría reportado un "
             f"margen del 100 %."),
         "impacto": (
-            f"{usd(riesgo)} sin trazabilidad de costo, más {usd(m['Ingreso_Perdido'].sum())} "
+            f"{usd(riesgo)} sin trazabilidad de costo, más {usd(perdido)} "
             f"de ingreso perdido o devuelto. La suma supera el 50 % de la "
             f"facturación anual bajo alguna forma de riesgo."),
         "recomendaciones": [
             f"Dar de alta los {fant['n']:,} SKUs con su costo real: acción "
             f"administrativa acotada que devuelve visibilidad sobre el "
-            f"{riesgo/total:.1%} de la facturación.",
+            f"{_fmt_pct(pct_riesgo)} de la facturación.",
             "Bloquear en el sistema la venta de cualquier SKU sin registro previo "
             "en el maestro. El problema no puede reaparecer si la venta es "
             "imposible sin alta previa.",
@@ -398,8 +507,8 @@ def responder(m, p, rep):
             "Conciliar automáticamente el catálogo comercial contra el maestro.",
         ],
         "conclusion": (
-            f"El {riesgo/total:.2%} del ingreso circula sin control de costos y solo "
-            f"el {m['Ingreso_Realizado'].sum()/total:.2%} está confirmado como "
+            f"El {_fmt_pct(pct_riesgo, 2)} del ingreso circula sin control de costos y "
+            f"solo el {_fmt_pct(pct_realizado, 2)} está confirmado como "
             f"entregado. No es una pérdida consumada sino un riesgo activo: la "
             f"empresa no puede saber si esas ventas generan utilidad."),
     }
@@ -414,22 +523,30 @@ def responder(m, p, rep):
     t_stock = correlacion(m["Stock_Actual"], m["NPS"], "Stock vs NPS", "spearman")
     t_precio = correlacion(m["Precio_Venta_Final"], m["NPS"],
                            "Precio vs NPS (hipótesis de sobrecosto)", "spearman")
+    catalogo = p[~p["SKU_Sin_Catalogo"].fillna(False).astype(bool)]
+    tasa_sobrestock = (
+        (catalogo["Estado_Stock"] == "Sobrestock").mean()
+        if len(catalogo) else np.nan)
+    sin_ventas = catalogo[catalogo["Sin_Ventas"]]
+    eta_cat, p_cat = t_cat.get("r", np.nan), t_cat.get("p", np.nan)
+    r_stock, p_stock = t_stock.get("r", np.nan), t_stock.get("p", np.nan)
+    r_precio, p_precio = t_precio.get("r", np.nan), t_precio.get("p", np.nan)
 
     R[4] = {
         "titulo": "Diagnóstico de Fidelidad",
         "pregunta": "¿Hay categorías con alta disponibilidad pero sentimiento "
                     "negativo? ¿Mala calidad o sobrecosto?",
         "kpis": {
-            "NPS entre categorías": f"eta² = {t_cat['r']} (p = {t_cat['p']})",
-            "Correlación stock-NPS": f"rho = {t_stock['r']} (p = {t_stock['p']})",
-            "Correlación precio-NPS": f"rho = {t_precio['r']} (p = {t_precio['p']})",
+            "NPS entre categorías": f"eta² = {eta_cat} (p = {p_cat})",
+            "Correlación stock-NPS": f"rho = {r_stock} (p = {p_stock})",
+            "Correlación precio-NPS": f"rho = {r_precio} (p = {p_precio})",
             "Umbral de sobrestock (p75 de cobertura)": f"{p.attrs.get('umbral_sobrestock')}×",
-            "Productos en sobrestock": f"{(p['Estado_Stock']=='Sobrestock').mean():.1%}",
-            "Productos sin ninguna venta": f"{int(p['Sin_Ventas'].sum()):,}",
+            "Productos catalogados en sobrestock": _fmt_pct(tasa_sobrestock),
+            "Productos catalogados sin ventas": f"{len(sin_ventas):,}",
         },
         "tablas": {
             "Disponibilidad y sentimiento por categoría": por_cat,
-            "Productos sin ninguna venta": p[p["Sin_Ventas"]].nlargest(
+            "Productos catalogados sin ventas": sin_ventas.nlargest(
                 10, "Capital_Inmovilizado")[
                 ["SKU_ID", "Categoria", "Stock_Actual", "Costo_Unitario_USD",
                  "Capital_Inmovilizado"]].round(2),
@@ -437,26 +554,26 @@ def responder(m, p, rep):
         "pruebas": [t_cat, t_stock, t_precio],
         "hallazgo": (
             f"La paradoja no se verifica: el sentimiento no difiere entre "
-            f"categorías (eta²={t_cat['r']}, p={t_cat['p']}) y el stock no "
-            f"correlaciona con el NPS (rho={t_stock['r']}, p={t_stock['p']}). "
-            f"Tampoco hay respaldo para el sobrecosto (rho={t_precio['r']}, "
-            f"p={t_precio['p']}). El problema de disponibilidad existe, pero no es "
+            f"categorías (eta²={eta_cat}, p={p_cat}) y el stock no "
+            f"correlaciona con el NPS (rho={r_stock}, p={p_stock}). "
+            f"Tampoco hay respaldo para el sobrecosto (rho={r_precio}, "
+            f"p={p_precio}). El problema de disponibilidad existe, pero no es "
             f"de sentimiento: es de capital inmovilizado."),
         "interpretacion": (
             f"El dato accionable está en la estructura del inventario: "
-            f"{(p['Estado_Stock']=='Sobrestock').mean():.1%} de los productos supera "
-            f"el percentil 75 de cobertura y {int(p['Sin_Ventas'].sum()):,} SKUs no "
+            f"{_fmt_pct(tasa_sobrestock)} de los productos catalogados supera "
+            f"el percentil 75 de cobertura y {len(sin_ventas):,} SKUs no "
             f"registran una sola venta. Reformulada en términos medibles, la "
             f"relación problemática no es 'stock alto con clientes insatisfechos' "
             f"sino 'stock alto sin rotación', que sí se demuestra."),
         "impacto": (
-            f"Los {int(p['Sin_Ventas'].sum()):,} productos sin rotación representan "
+            f"Los {len(sin_ventas):,} productos sin rotación representan "
             f"capital con retorno cero. Su liquidación tiene efecto directo sobre "
             f"el flujo de caja."),
         "recomendaciones": [
             "Reformular el diagnóstico de fidelidad tras auditar el NPS: con el "
             "instrumento actual ninguna conclusión sobre satisfacción es defendible.",
-            f"Liquidar los {int(p['Sin_Ventas'].sum()):,} SKUs sin rotación, "
+            f"Liquidar los {len(sin_ventas):,} SKUs sin rotación, "
             f"priorizados por capital inmovilizado.",
             "Fijar una política de sobrestock con umbral sobre el punto de reorden.",
             "Incorporar un canal de retroalimentación alternativo (reseñas o tasa "
@@ -481,39 +598,56 @@ def responder(m, p, rep):
     t_ant = correlacion(ct["Antiguedad_Revision"], ct["Ticket_Flag"],
                         "Antigüedad de revisión vs ticket", "spearman")
 
-    cuart = ct.assign(Q=pd.qcut(ct["Antiguedad_Revision"], 4,
-                                labels=["Q1 reciente", "Q2", "Q3", "Q4 antigua"]))
+    if len(ct) and ct["Antiguedad_Revision"].nunique() > 1:
+        cuart = ct.assign(Q=pd.qcut(ct["Antiguedad_Revision"],
+                                    min(4, ct["Antiguedad_Revision"].nunique()),
+                                    duplicates="drop"))
+    else:
+        cuart = ct.assign(Q="Selección única")
     por_cuartil = cuart.groupby("Q", observed=True).agg(
         Trx=("Transaccion_ID", "count"), Dias=("Antiguedad_Revision", "mean"),
         Tasa_Ticket=("Ticket_Flag", "mean"), NPS=("NPS", "mean")).round(4).reset_index()
 
-    por_bodega = m.groupby("Bodega_Origen", observed=True).agg(
-        Trx=("Transaccion_ID", "count"), Dias_Revision=("Antiguedad_Revision", "mean"),
-        Pct_Vieja=("Revision_Vieja", "mean"), Ticket=("Ticket_Flag", "mean"),
-        Brecha=("Brecha_Entrega", "mean"), Riesgo=("Score_Riesgo", "mean")
-    ).round(3).sort_values("Pct_Vieja", ascending=False).reset_index()
+    catalogo_p5 = p[~p["SKU_Sin_Catalogo"].fillna(False).astype(bool)]
+    por_bodega = catalogo_p5.groupby("Bodega_Origen", observed=True).agg(
+        Productos=("SKU_ID", "nunique"),
+        Dias_Revision=("Antiguedad_Revision", "mean"),
+        Pct_Vieja=("Revision_Vieja", "mean"),
+    ).reset_index()
+    por_bodega_ops = m.groupby("Bodega_Origen", observed=True).agg(
+        Transacciones=("Transaccion_ID", "count"),
+        Ticket=("Ticket_Flag", "mean"), NPS=("NPS", "mean"),
+        Brecha=("Brecha_Entrega", "mean"), Riesgo=("Score_Riesgo", "mean"),
+    ).reset_index()
+    por_bodega = por_bodega.merge(por_bodega_ops, on="Bodega_Origen", how="left") \
+        .round(3).sort_values("Pct_Vieja", ascending=False).reset_index(drop=True)
 
-    vieja = m["Revision_Vieja"].dropna().mean()
+    vieja = catalogo_p5["Revision_Vieja"].dropna().mean()
+    ant_media = catalogo_p5["Antiguedad_Revision"].mean()
+    riesgo_critico = (m["Nivel_Riesgo"] == "Crítico").mean() if len(m) else np.nan
+    r_ant, p_ant = t_ant.get("r", np.nan), t_ant.get("p", np.nan)
+    mde_ant = t_ant.get("mde", np.nan)
 
     R[5] = {
         "titulo": "Storytelling de Riesgo Operativo",
         "pregunta": "¿Cuál es la relación entre antigüedad de la revisión de stock "
                     "y tasa de tickets? ¿Qué bodegas operan a ciegas?",
         "kpis": {
-            "Correlación antigüedad-ticket": f"rho = {t_ant['r']} (p = {t_ant['p']})",
-            "Efecto mínimo detectable": f"rho = {t_ant['mde']}",
-            "Antigüedad media de revisión": f"{m['Antiguedad_Revision'].mean():.0f} días",
-            "Inventario con revisión vieja": f"{vieja:.1%}",
-            "Transacciones en riesgo crítico": f"{(m['Nivel_Riesgo']=='Crítico').mean():.1%}",
+            "Correlación antigüedad-ticket": f"rho = {r_ant} (p = {p_ant})",
+            "Efecto mínimo detectable": f"rho = {mde_ant}" if pd.notna(mde_ant) else "—",
+            "Antigüedad media de revisión": (
+                f"{ant_media:.0f} días" if pd.notna(ant_media) else "—"),
+            "Inventario catalogado con revisión vieja": _fmt_pct(vieja),
+            "Transacciones en riesgo crítico": _fmt_pct(riesgo_critico),
         },
         "tablas": {"Tasa de tickets por cuartil de antigüedad": por_cuartil,
                    "Diagnóstico de riesgo por bodega": por_bodega},
         "pruebas": [t_ant],
         "hallazgo": (
             f"No hay relación entre antigüedad de la revisión y apertura de tickets "
-            f"(rho={t_ant['r']}, p={t_ant['p']}, n={t_ant['n']:,}), y la tasa es "
+            f"(rho={r_ant}, p={p_ant}, n={t_ant['n']:,}), y la tasa es "
             f"plana en los cuatro cuartiles. Pero el problema operativo sí es real: "
-            f"el {vieja:.1%} del inventario opera con revisión de más de "
+            f"el {_fmt_pct(vieja)} del inventario catalogado opera con revisión de más de "
             f"{config.REVISION_VIEJA} días."),
         "interpretacion": (
             f"La historia de riesgo no se sostiene sobre la cadena 'revisión antigua "
@@ -523,7 +657,7 @@ def responder(m, p, rep):
             f"reposición es especulativa. El descuadre contable detectado en la "
             f"auditoría —existencias negativas— es su manifestación observable."),
         "impacto": (
-            f"El {vieja:.1%} del inventario sin verificación reciente implica que "
+            f"El {_fmt_pct(vieja)} del inventario sin verificación reciente implica que "
             f"esa porción del activo no es auditable con confianza. Sumado al "
             f"descuadre de existencias negativas, el riesgo es de reexpresión "
             f"contable, no solo operativo."),
@@ -541,7 +675,7 @@ def responder(m, p, rep):
         "conclusion": (
             f"La cadena causal que propone la pregunta no es demostrable y el diseño "
             f"tenía potencia para detectarla. Pero el riesgo es real por una vía más "
-            f"directa: el {vieja:.1%} del inventario no se verifica desde hace más "
+            f"directa: el {_fmt_pct(vieja)} del inventario no se verifica desde hace más "
             f"de un año. La empresa no necesita el NPS para saber que eso es "
             f"insostenible."),
         "advertencia": (

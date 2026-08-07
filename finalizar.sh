@@ -25,8 +25,8 @@ cd "$DIR_RAIZ" || { echo "${ROJO}No se pudo ubicar la raíz del repositorio.${NC
 
 README="README.md"
 CAPTURAS_DIR="reports/capturas"
-PDF_SALIDA="reports/Informe_Hallazgos_TechLogistics.pdf"
-CAPTURAS_REQUERIDAS=(01_auditoria.png 02_operaciones.png 03_cliente.png 04_ia.png)
+PDF_SALIDA="reports/informe_challenge_2.pdf"
+PREFIJOS_REQUERIDOS=(auditoria operaciones cliente ia)
 
 paso() { echo; echo "${AZUL}▶ $1${NC}"; }
 ok()   { echo "${VERDE}  ✔ $1${NC}"; }
@@ -62,9 +62,9 @@ ok "URL recibida: $URL_APP"
 paso "2/6 Verificando las capturas en $CAPTURAS_DIR/"
 
 FALTANTES=()
-for archivo in "${CAPTURAS_REQUERIDAS[@]}"; do
-    if [[ ! -f "$CAPTURAS_DIR/$archivo" ]]; then
-        FALTANTES+=("$archivo")
+for prefijo in "${PREFIJOS_REQUERIDOS[@]}"; do
+    if ! compgen -G "$CAPTURAS_DIR/${prefijo}_*.png" >/dev/null; then
+        FALTANTES+=("${prefijo}_1.png")
     fi
 done
 
@@ -78,7 +78,7 @@ if [[ ${#FALTANTES[@]} -gt 0 ]]; then
     echo "  qué pestaña y filtros usar para cada una, y vuelve a correr este script."
     abortar "Capturas incompletas."
 fi
-ok "Las 4 capturas están presentes: ${CAPTURAS_REQUERIDAS[*]}"
+ok "Hay al menos una captura por pestaña: ${PREFIJOS_REQUERIDOS[*]}"
 
 # ---------------------------------------------------------------------------
 # 3. Reemplazar el placeholder de la URL en README.md
@@ -89,14 +89,15 @@ if [[ ! -f "$README" ]]; then
     abortar "No se encontró $README en la raíz del repositorio."
 fi
 
-if command grep -q "<<URL_APP_STREAMLIT>>" "$README"; then
-    # Se usa un delimitador '#' en sed porque la URL contiene '/'.
-    sed -i "s#<<URL_APP_STREAMLIT>>#${URL_APP}#g" "$README" \
-        || abortar "Falló el reemplazo del placeholder en $README."
-    ok "Placeholder <<URL_APP_STREAMLIT>> reemplazado por $URL_APP"
+if grep -q '^\*\*App desplegada:\*\*' "$README"; then
+    sed -i "s#^\*\*App desplegada:\*\*.*#**App desplegada:** ${URL_APP}#" "$README" \
+        || abortar "Falló la actualización de la URL en $README."
+    ok "URL de la aplicación actualizada en $README"
 else
-    warn "El placeholder <<URL_APP_STREAMLIT>> ya no está en $README (¿ya se había"
-    warn "reemplazado antes?). Se continúa sin modificar el archivo."
+    sed -i "/^\*\*Repositorio:\*\*/a\\
+**App desplegada:** ${URL_APP}" "$README" \
+        || abortar "Falló la inserción de la URL en $README."
+    ok "URL de la aplicación agregada a $README"
 fi
 
 # ---------------------------------------------------------------------------
@@ -152,13 +153,10 @@ echo "==========================================================================
 echo " Todo listo. finalizar.sh NO hizo commit ni push."
 echo " Para cerrar la entrega, corre exactamente esto:"
 echo
-echo "   git add README.md reports/capturas/*.png"
+echo "   git add README.md reports/informe_challenge_2.pdf reports/capturas/*.png"
 echo "   git commit -m \"docs: agrega URL de despliegue y capturas reales del dashboard\""
 echo "   git push -u origin entrega/challenge2"
 echo
-echo " El PDF (reports/Informe_Hallazgos_TechLogistics.pdf) NO se incluye a"
-echo " propósito: .gitignore lo excluye por diseño (reports/*.pdf) porque es un"
-echo " artefacto regenerable con 'python report.py', no código fuente. Si de"
-echo " verdad quieres versionarlo, hazlo aparte con 'git add -f' y sabiendo que"
-echo " es un binario de ~3 MB en el historial."
+echo " El PDF canónico ($PDF_SALIDA) se regenera con 'python report.py' y debe"
+echo " incluirse porque es uno de los entregables obligatorios del Challenge."
 echo "==========================================================================="

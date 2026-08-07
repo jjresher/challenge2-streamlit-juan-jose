@@ -7,6 +7,7 @@ rompa frente al usuario.
 
 import os
 
+import pandas as pd
 import requests
 
 import config
@@ -19,15 +20,15 @@ def _resumen_estadistico(f):
         partes.append(f"Ingreso total: US$ {f['Ingreso'].sum():,.0f}")
     if "Margen_Negativo" in f:
         t = f["Margen_Negativo"].dropna().mean()
-        if t == t:  # not NaN
+        if pd.notna(t):
             partes.append(f"Ventas con margen negativo: {t:.1%}")
     if "Cumple_Promesa" in f:
         c = f["Cumple_Promesa"].dropna().mean()
-        if c == c:
+        if pd.notna(c):
             partes.append(f"Cumplimiento de entrega: {c:.1%}")
     if "NPS" in f:
         n = f["NPS"].dropna().mean()
-        if n == n:
+        if pd.notna(n):
             partes.append(f"NPS promedio: {n:+.1f}")
     if "SKU_Sin_Catalogo" in f:
         s = f["SKU_Sin_Catalogo"].fillna(False).mean()
@@ -50,9 +51,9 @@ def _respaldo(f):
         f"US$ {f['Ingreso'].sum():,.0f}." if "Ingreso" in f else "Datos insuficientes."
     )
     riesgos = []
-    if tasa_neg and tasa_neg > 0.1:
+    if pd.notna(tasa_neg) and tasa_neg > 0.1:
         riesgos.append(f"el {tasa_neg:.1%} de las ventas se factura con margen negativo")
-    if cumple and cumple < 0.6:
+    if pd.notna(cumple) and cumple < 0.6:
         riesgos.append(f"solo el {cumple:.1%} de las entregas cumple el plazo prometido")
     texto_riesgos = ("Se identifican los siguientes riesgos: " + "; ".join(riesgos) + "."
                      if riesgos else "No se detectan riesgos que superen el umbral configurado.")

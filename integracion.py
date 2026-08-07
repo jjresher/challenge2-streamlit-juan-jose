@@ -125,7 +125,7 @@ def integrar(limpios, bit=None):
         extra["Bodega_Origen"] = "No Catalogado"
         extra["SKU_Sin_Catalogo"] = True
         inv = pd.concat([inv, extra], ignore_index=True)
-    inv["SKU_Sin_Catalogo"] = inv["SKU_Sin_Catalogo"].fillna(False) \
+    inv["SKU_Sin_Catalogo"] = inv["SKU_Sin_Catalogo"].astype("boolean").fillna(False) \
         if "SKU_Sin_Catalogo" in inv else False
 
     if bit is not None:
@@ -223,6 +223,10 @@ def crear_variables(maestra, productos):
         p["Punto_Reorden"] > 0)
     p["Rotacion"] = p["Unidades"] / p["Stock_Actual"].where(p["Stock_Actual"] > 0)
     p["Capital_Inmovilizado"] = p["Stock_Actual"] * p["Costo_Unitario_USD"]
+    p["Antiguedad_Revision"] = (pd.Timestamp(config.CORTE)
+                                - p["Ultima_Revision"]).dt.days
+    p["Revision_Vieja"] = (p["Antiguedad_Revision"] > config.REVISION_VIEJA) \
+        .astype("boolean").mask(p["Antiguedad_Revision"].isna())
 
     # Umbral de sobrestock derivado de la distribución observada, no de una
     # constante: la cobertura mediana de este maestro supera cinco veces el
@@ -253,6 +257,35 @@ def crear_variables(maestra, productos):
     return m, p
 
 
+def actualizar_productos_filtrados(productos, transacciones):
+    """Recalcula ventas y rotación de la vista de producto para el filtro activo.
+
+    ``productos`` ya puede venir limitado por categoría o bodega. Se conservan
+    también los SKU sin ventas dentro de ese universo, mientras que ciudad,
+    canal y fecha únicamente modifican sus métricas transaccionales.
+    """
+    p = productos.copy()
+    dinamicas = ["N_Ventas", "Unidades", "Ingreso"]
+    p = p.drop(columns=[c for c in dinamicas if c in p], errors="ignore")
+
+    if transacciones.empty:
+        ventas = pd.DataFrame(columns=["SKU_ID", *dinamicas])
+    else:
+        ventas = transacciones.groupby("SKU_ID", as_index=False).agg(
+            N_Ventas=("Transaccion_ID", "count"),
+            Unidades=("Cantidad_Vendida", "sum"),
+            Ingreso=("Ingreso", "sum"),
+        )
+
+    p = p.merge(ventas, on="SKU_ID", how="left")
+    p[dinamicas] = p[dinamicas].fillna(0)
+    p["Sin_Ventas"] = p["N_Ventas"] == 0
+    p["Rotacion"] = p["Unidades"] / p["Stock_Actual"].where(
+        p["Stock_Actual"] > 0)
+    p.attrs.update(productos.attrs)
+    return p
+
+
 # --------------------------------------------------------------------------
 # AUDITORÍA
 # --------------------------------------------------------------------------
@@ -270,7 +303,7 @@ def filas_marcadas(m):
     mask = pd.Series(False, index=m.index)
     motivos = pd.Series("", index=m.index)
     for c in cols_imputado:
-        flag = m[c].fillna(False).astype(bool)
+        flag = m[c].astype("boolean").fillna(False).astype(bool)
         mask |= flag
         motivos = motivos.where(~flag, motivos + f"{c}; ")
     if "Stock_Descuadre" in m:
