@@ -9,8 +9,7 @@ accionables.
 
 **Repositorio:** https://github.com/jjresher/challenge2-afj
 
-La URL de Streamlit se incorpora al cierre ejecutando
-`./finalizar.sh https://nombre-de-la-app.streamlit.app` desde la rama desplegada.
+**App desplegada:** https://challenge2-afj.streamlit.app/
 
 | Integrante | Cédula |
 |---|---|
