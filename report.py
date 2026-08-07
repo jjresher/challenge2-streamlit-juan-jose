@@ -2,7 +2,7 @@
 
 Ejecutar con: python report.py
 
-Construye `reports/Informe_Hallazgos_TechLogistics.pdf` importando el mismo
+Construye `reports/informe_challenge_2.pdf` importando el mismo
 pipeline que usa el dashboard (`limpieza`, `integracion`, `analisis`,
 `graficos`): ninguna cifra de este informe se escribe a mano, todas se leen
 de la ejecución real de esos módulos. El texto narrativo describe negocio,
@@ -22,8 +22,8 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
 from reportlab.lib.utils import ImageReader
 from reportlab.platypus import (
-    Image, ListFlowable, ListItem, PageBreak, Paragraph, SimpleDocTemplate,
-    Spacer, Table, TableStyle,
+    Image, KeepTogether, ListFlowable, ListItem, PageBreak, Paragraph,
+    SimpleDocTemplate, Spacer, Table, TableStyle,
 )
 
 import analisis as A
@@ -40,6 +40,7 @@ INTEGRANTES = [
 CURSO = "Fundamentos en Ciencia de Datos — Maestría en Ciencia de Datos y Analítica"
 UNIVERSIDAD = "Universidad EAFIT · 2026-1"
 DOCENTE = "Jorge Iván Padilla-Buriticá"
+REPOSITORIO = "https://github.com/jjresher/challenge2-afj"
 
 # Una pestaña del dashboard puede necesitar más de una captura para quedar
 # documentada (la de Auditoría no cabe en una sola pantalla). Por eso el
@@ -60,7 +61,7 @@ CAPTURAS_DIR = config.REPORTS / "capturas"
 _PATRON_CAPTURA = re.compile(
     r"^(?:\d+[_-])?(?P<pestana>[a-záéíóúñ]+)(?:[_-](?P<n>\d+))?$")
 
-SALIDA_PDF = config.REPORTS / "Informe_Hallazgos_TechLogistics.pdf"
+SALIDA_PDF = config.REPORTS / "informe_challenge_2.pdf"
 
 
 def capturas_de(pestana, directorio=None):
@@ -122,7 +123,8 @@ def cifras_ejecutivas(maestra, productos, rep):
                           productos["Costo_Unitario_USD"]).sum())
     n_descuadre = int((productos["Stock_Descuadre"] > 0).sum())
 
-    por_bodega = maestra.groupby("Bodega_Origen", observed=True).agg(
+    catalogo = productos[~productos["SKU_Sin_Catalogo"].fillna(False).astype(bool)]
+    por_bodega = catalogo.groupby("Bodega_Origen", observed=True).agg(
         Pct_Vieja=("Revision_Vieja", "mean")).sort_values(
         "Pct_Vieja", ascending=False)
     bodega_critica = por_bodega.index[0] if len(por_bodega) else "—"
@@ -138,7 +140,7 @@ def cifras_ejecutivas(maestra, productos, rep):
         "pct_riesgo_huerfano": float(rep["pct_ingreso_riesgo"]),
         "n_fantasmas": int(rep["fantasmas"]["n"]),
         "ingreso_perdido": float(maestra["Ingreso_Perdido"].sum()),
-        "vieja_pct": float(maestra["Revision_Vieja"].dropna().mean()),
+        "vieja_pct": float(catalogo["Revision_Vieja"].dropna().mean()),
         "cumple_pct": float(maestra["Cumple_Promesa"].dropna().mean()),
         "descuadre_usd": descuadre_usd,
         "n_descuadre": n_descuadre,
@@ -214,7 +216,12 @@ def _portada(story, S):
         ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
     ]))
     story.append(tabla)
-    story.append(Spacer(1, 2 * cm))
+    story.append(Spacer(1, 1.2 * cm))
+    story.append(Paragraph(f"Repositorio: {REPOSITORIO}", S["Pie"]))
+    app_url = os.environ.get("STREAMLIT_APP_URL", "").strip()
+    if app_url:
+        story.append(Paragraph(f"Aplicación desplegada: {app_url}", S["Pie"]))
+    story.append(Spacer(1, 1.2 * cm))
     story.append(Paragraph(f"Generado automáticamente el "
                            f"{datetime.now():%d/%m/%Y} a partir del pipeline de "
                            "datos vigente.", S["Pie"]))
@@ -266,17 +273,56 @@ def _seccion_pregunta(story, S, n, q, ruta_imagen):
         story.append(Image(ruta_imagen, width=16 * cm, height=9.2 * cm))
         story.append(Spacer(1, 0.3 * cm))
 
-    story.append(Paragraph("Hallazgo", S["Subseccion"]))
-    story.append(Paragraph(q["hallazgo"], S["Cuerpo"]))
-    story.append(Paragraph("Interpretación de negocio", S["Subseccion"]))
-    story.append(Paragraph(q["interpretacion"], S["Cuerpo"]))
-    story.append(Paragraph("Impacto económico", S["Subseccion"]))
-    story.append(Paragraph(q["impacto"], S["Cuerpo"]))
+    for titulo_tabla, datos in q.get("tablas", {}).items():
+        if not isinstance(datos, pd.DataFrame) or datos.empty:
+            continue
+        # Ocho filas dan evidencia suficiente sin provocar una página huérfana
+        # por las dos últimas filas de una tabla de ranking.
+        vista = datos.head(8).copy()
+        if len(vista.columns) > 7:
+            vista = vista.iloc[:, :7]
+        story.append(Paragraph(titulo_tabla, S["Subseccion"]))
+        encabezado = [Paragraph(f"<b>{c}</b>", S["CeldaTabla"])
+                      for c in vista.columns]
+        cuerpo = [[Paragraph(str(valor), S["CeldaTabla"]) for valor in fila]
+                  for fila in vista.itertuples(index=False, name=None)]
+        ancho = 16 * cm / max(len(vista.columns), 1)
+        tabla_datos = Table([encabezado, *cuerpo],
+                            colWidths=[ancho] * len(vista.columns), repeatRows=1)
+        tabla_datos.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F4C81")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CCCCCC")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1),
+             [colors.white, colors.HexColor("#F4F6F8")]),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        story.append(tabla_datos)
+        story.append(Spacer(1, 0.3 * cm))
+
+    story.append(KeepTogether([
+        Paragraph("Hallazgo", S["Subseccion"]),
+        Paragraph(q["hallazgo"], S["Cuerpo"]),
+    ]))
+    story.append(KeepTogether([
+        Paragraph("Interpretación de negocio", S["Subseccion"]),
+        Paragraph(q["interpretacion"], S["Cuerpo"]),
+    ]))
+    story.append(KeepTogether([
+        Paragraph("Impacto económico", S["Subseccion"]),
+        Paragraph(q["impacto"], S["Cuerpo"]),
+    ]))
     if q.get("advertencia"):
-        story.append(Paragraph("Salvedad metodológica", S["Subseccion"]))
-        story.append(Paragraph(q["advertencia"], S["Cuerpo"]))
-    story.append(Paragraph("Conclusión ejecutiva", S["Subseccion"]))
-    story.append(Paragraph(f"<b>{q['conclusion']}</b>", S["Cuerpo"]))
+        story.append(KeepTogether([
+            Paragraph("Salvedad metodológica", S["Subseccion"]),
+            Paragraph(q["advertencia"], S["Cuerpo"]),
+        ]))
+    story.append(KeepTogether([
+        Paragraph("Conclusión ejecutiva", S["Subseccion"]),
+        Paragraph(f"<b>{q['conclusion']}</b>", S["Cuerpo"]),
+    ]))
     story.append(PageBreak())
 
 
@@ -419,8 +465,8 @@ def _nota_metodologica(story, S, bit):
 
     story.append(Paragraph("Qué NO se eliminó y por qué", S["Subseccion"]))
     story.append(Paragraph(
-        "Los 500 registros de feedback que comparten identificador no se "
-        "trataron como duplicados: su contenido difiere en cada campo "
+        "Los 500 identificadores excedentes afectan 969 registros de feedback. "
+        "No se trataron como filas duplicadas: su contenido difiere en cada campo "
         "sustantivo, por lo que son opiniones reales de clientes con una "
         "clave mal asignada en el sistema de origen. Eliminarlos por clave "
         "repetida habría destruido 500 respuestas genuinas; en su lugar se "
@@ -429,13 +475,13 @@ def _nota_metodologica(story, S, bit):
 
     story.append(Paragraph("Sobre el criterio de valores atípicos", S["Subseccion"]))
     story.append(Paragraph(
-        "El proyecto usa rangos de dominio de negocio, no el rango "
-        "intercuartílico (IQR), para detectar valores atípicos. El IQR es un "
-        "criterio puramente estadístico: sobre una variable que mezcla "
-        "productos económicos y de gama alta, sus cotas se ajustan a la forma "
-        "de la muestra observada y no al conocimiento real de lo que un "
-        "producto puede costar. El dashboard documenta ambos criterios lado a "
-        "lado en la pestaña de Auditoría.", S["Cuerpo"]))
+        "El proyecto combina el rango intercuartílico (IQR) solicitado por la "
+        "Guía de Validación con rangos de dominio de negocio. El IQR detecta el "
+        "extremo superior, mientras que el dominio también captura valores "
+        "imposiblemente bajos. Sobre una variable que mezcla "
+        "productos económicos y de gama alta, ningún criterio aislado cubre ambas "
+        "clases de error. El dashboard documenta los dos controles lado a lado "
+        "en la pestaña de Auditoría.", S["Cuerpo"]))
 
     story.append(Spacer(1, 0.3 * cm))
     story.append(Paragraph(

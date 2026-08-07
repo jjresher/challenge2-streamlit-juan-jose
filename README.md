@@ -7,7 +7,10 @@ mismo lenguaje de datos. Este repositorio contiene la curaduría de datos
 completa y el dashboard que convierte esa fragmentación en decisiones
 accionables.
 
-**App desplegada:** <<URL_APP_STREAMLIT>>
+**Repositorio:** https://github.com/jjresher/challenge2-afj
+
+La URL de Streamlit se incorpora al cierre ejecutando
+`./finalizar.sh https://nombre-de-la-app.streamlit.app` desde la rama desplegada.
 
 | Integrante | Cédula |
 |---|---|
@@ -23,10 +26,10 @@ TechLogistics factura US$ 75.348.218 pero sangra valor por tres vías
 simultáneas: el 39,3 % de las ventas costeables se factura con margen
 negativo (US$ 11,69 M, el 88,8 % concentrado en el segmento de precio bajo),
 el 17,5 % del ingreso (US$ 13,15 M) proviene de 480 SKU sin registro en el
-maestro de inventario, y el 47,3 % del inventario no recibe un conteo físico
+maestro de inventario, y el 47,5 % del inventario catalogado no recibe un conteo físico
 hace más de un año, lo que ya produjo un descuadre contable detectado de
 US$ 1,14 M en 60 productos. El Health Score subió de 83,6→100
-(inventario), 89,2→95,6 (transacciones) y 87,8→100 (feedback) tras 28
+(inventario), 89,2→95,6 (transacciones) y 86,2→100 (feedback) tras 29
 decisiones de limpieza auditables, sin eliminar un solo registro. El NPS no
 correlaciona con ninguna variable operativa medida, lo que compromete su uso
 como criterio de decisión hasta que se audite el instrumento de captura.
@@ -59,7 +62,7 @@ challenge2-afj/
 ├── analisis.py                # Fase 3: pruebas estadísticas, las 5 preguntas
 ├── graficos.py                # Evidencia visual de las 5 preguntas (Plotly)
 ├── ai_module.py               # Asesor IA — Groq/Llama-3 con respaldo determinístico
-├── report.py                  # Generador alternativo del informe en PDF (reportlab)
+├── report.py                  # Fuente canónica del informe PDF (reportlab)
 ├── test_logica.py             # Pruebas de pipeline, filtros límite y reporte
 ├── finalizar.sh               # Script de cierre: pruebas y verificaciones de entrega
 ├── requirements.txt
@@ -68,7 +71,7 @@ challenge2-afj/
 │   ├── transacciones_logistica_v2.csv
 │   └── feedback_clientes_v2.csv
 ├── reports/
-│   ├── informe_challenge_2.pdf    # ENTREGABLE — Documento de Hallazgos (LaTeX)
+│   ├── informe_challenge_2.pdf    # ENTREGABLE — generado por report.py
 │   └── capturas/
 │       ├── LEEME.txt          # Convención de nombres y guion de cada captura
 │       ├── auditoria_1.png    # Pestaña de Auditoría (3 vistas)
@@ -90,7 +93,7 @@ challenge2-afj/
 ## 4. Cómo reproducir el análisis
 
 ```bash
-git clone <URL-del-repositorio>
+git clone https://github.com/jjresher/challenge2-afj.git
 cd challenge2-afj
 
 python -m venv .venv
@@ -117,22 +120,14 @@ ella):
 streamlit run app.py
 ```
 
-**El informe de hallazgos** entregado es `reports/informe_challenge_2.pdf`,
-compilado con LaTeX (pdfTeX). Esa es la fuente canónica del documento: es el
-PDF que se entrega y el único versionado en `reports/`. Para regenerarlo se
-recompila el fuente `.tex` del informe; las diez capturas que incrusta se
-toman del dashboard siguiendo `reports/capturas/LEEME.txt`, que documenta la
-convención de nombres (`<pestaña>_<n>.png`) y qué debe mostrar cada una.
-
-`report.py` es un **generador alternativo** del mismo informe con `reportlab`,
-construido sobre el pipeline del dashboard para que ninguna cifra se escriba a
-mano. Se conserva porque documenta cómo se derivan las cifras del informe y
-porque `test_logica.py` lo ejercita, pero su salida
-(`reports/Informe_Hallazgos_TechLogistics.pdf`) está excluida por `.gitignore`
-y **no** es el entregable:
+**El informe de hallazgos** entregado es `reports/informe_challenge_2.pdf`.
+Su fuente canónica es `report.py`, construido sobre el mismo pipeline del
+dashboard para que ninguna cifra se escriba a mano. Las capturas se toman del
+dashboard siguiendo `reports/capturas/LEEME.txt` y se insertan respetando su
+proporción original. Para regenerar exactamente el entregable:
 
 ```bash
-python report.py     # genera el PDF alternativo, no versionado
+python report.py
 ```
 
 **Correr las pruebas de lógica** (sin levantar Streamlit):
@@ -148,8 +143,8 @@ python test_logica.py
 | Fuga de capital sistemática en el segmento de precio bajo, no en el canal Online | 39,3 % de ventas costeables con margen negativo; el canal no es significativo (V=0,04), el nivel de precio sí (88,8 % de la pérdida en los 2 quintiles más baratos); US$ 11,69 M sobre lo facturado |
 | El NPS no reacciona a ninguna variable operativa medida | r≈0 entre tiempo de entrega y NPS (ninguna ciudad significativa), eta²≈0 entre categoría y NPS, rho≈0 entre stock y NPS; el diseño tenía potencia para detectar efectos mucho menores |
 | 17,5 % del ingreso circula sin control de costos | US$ 13,15 M en 480 SKU vendidos sin registro en el maestro de inventario; costo dejado deliberadamente nulo para no fabricar una utilidad inexistente |
-| El problema de disponibilidad es de sobrestock, no de sentimiento del cliente | 21 % de los productos en sobrestock (umbral en el percentil 75 de cobertura) y 91 SKU sin ninguna venta, mientras la "paradoja de fidelidad" no se verifica estadísticamente |
-| Riesgo operativo real por falta de conteo físico, no por una cadena causal antigüedad→tickets | rho≈0 entre antigüedad de revisión y tickets; 47,3 % del inventario sin revisión hace más de 365 días; descuadre contable ya detectado de US$ 1,14 M en 60 productos |
+| El problema de disponibilidad es de sobrestock, no de sentimiento del cliente | 25 % de los productos catalogados en sobrestock (umbral en el percentil 75 de cobertura) y 91 SKU sin ninguna venta, mientras la "paradoja de fidelidad" no se verifica estadísticamente |
+| Riesgo operativo real por falta de conteo físico, no por una cadena causal antigüedad→tickets | rho≈0 entre antigüedad de revisión y tickets; 47,5 % del inventario catalogado sin revisión hace más de 365 días; descuadre contable ya detectado de US$ 1,14 M en 60 productos |
 
 ## 6. Problemas de calidad de datos encontrados
 
@@ -161,18 +156,17 @@ python test_logica.py
 | Stock negativo (descuadre contable) | Fijación en cero conservando la magnitud del descuadre en `Stock_Descuadre` | No es un dato faltante: es un descuadre entre sistema y existencia física, y su magnitud es en sí misma un hallazgo |
 | `Lead_Time_Dias` mixto (enteros, rangos y etiquetas cualitativas) | Parseo a días numéricos con supuestos declarados (`Inmediato`=1, `25-30 días`=27,5) | Sin este parseo la brecha de entrega no es calculable |
 | Valores faltantes en costo, flete, cantidad, tiempo de entrega, ratings, edad y NPS | Imputación por mediana/media/moda según la forma de la distribución, o condicional a un grupo (ej. flete por ciudad) | Preserva la estructura de la variable; una imputación global aplanaría diferencias que el análisis debe detectar |
-| 500 registros de `Feedback_ID` duplicado, con contenido distinto en cada campo | **No se eliminaron.** Se reasignó una clave subrogada (`FB-000001…`) conservando la original | Son opiniones reales de clientes con clave mal asignada; eliminarlas por clave repetida habría destruido 500 respuestas genuinas |
+| 500 identificadores excedentes de `Feedback_ID` que afectan 969 registros, con contenido distinto | **No se eliminaron.** Se reasignó una clave subrogada (`FB-000001…`) conservando la original | Son opiniones reales con una clave mal asignada; eliminar las 500 filas excedentes habría destruido respuestas genuinas |
 | 480 SKU vendidos sin registro en el maestro de inventario ("SKU fantasma") | Incorporados como `No Catalogado` con costo deliberadamente nulo | Imputar el costo promedio fabricaría una utilidad inexistente; asumir cero reportaría un margen falso del 100 % |
 | Fechas futuras en `Fecha_Venta` / `Ultima_Revision` (control de validación) | Verificación explícita contra la fecha de ejecución, registrada en bitácora aunque el conteo sea cero | Un control que no encuentra nada sigue siendo evidencia de que se ejecutó; sin registrarlo sería indistinguible de una omisión |
 | Formato de fecha inconsistente en `Fecha_Venta` (blindaje) | Reintento de parseo con inferencia día-primero sobre lo que falló con el formato fijo | Blindaje ante otra versión del CSV; hoy el 100 % coincide con el formato fijo y el reintento no tiene efecto |
 
-Las 28 decisiones completas, cada una con su justificación estadística, se
+Las 29 decisiones completas, cada una con su justificación estadística, se
 pueden descargar como CSV desde el propio dashboard (pestaña **Auditoría**).
-El criterio de valores atípicos usado en todo el proyecto es el **rango de
-dominio de negocio** (`config.RANGOS`), no el IQR: la pestaña de Auditoría
-muestra ambos criterios lado a lado y cuantifica por qué el IQR, ciego al
-significado de negocio, no es un sustituto confiable en variables que mezclan
-productos de escalas de precio muy distintas.
+El costo anómalo se controla combinando el **IQR** solicitado por la guía con
+el **rango de dominio de negocio** (`config.RANGOS`). La pestaña de Auditoría
+muestra ambos criterios lado a lado: el IQR detecta el extremo superior y el
+dominio complementa valores imposiblemente bajos que el IQR global no marca.
 
 ## 7. Decisión recomendada
 

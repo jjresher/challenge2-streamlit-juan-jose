@@ -93,7 +93,11 @@ def health_score(df, nombre, claves_validas=None):
             malos |= num(df[col]).isin(vals).fillna(False)
     validez = 1 - malos.sum() / n
 
-    unicidad = 1 - df.duplicated().sum() / n
+    claves = {"inventario": "SKU_ID", "transacciones": "Transaccion_ID",
+              "feedback": "Feedback_ID"}
+    clave = claves.get(nombre)
+    duplicados = df[clave].duplicated().sum() if clave in df else df.duplicated().sum()
+    unicidad = 1 - duplicados / n
 
     # Consistencia: proporción de categóricas ya escritas en su forma canónica.
     canon, total = 0, 0
@@ -173,6 +177,28 @@ def comparar_iqr_vs_dominio(serie, rango):
         "dominio_bajo": lo, "dominio_alto": hi,
         "marcados_dominio": marcados_dominio,
     }
+
+
+def resumen_outliers_dominio(dfs):
+    """Cuantifica conteo y magnitud de los valores fuera del dominio de negocio."""
+    filas = []
+    for nombre, rangos in config.RANGOS.items():
+        df = dfs[nombre]
+        for col, (lo, hi) in rangos.items():
+            if col not in df:
+                continue
+            s = num(df[col])
+            fuera = s[(s < lo) | (s > hi)]
+            if fuera.empty:
+                continue
+            filas.append({
+                "Dataset": nombre, "Columna": col, "Registros": len(fuera),
+                "Límite inferior": lo, "Límite superior": hi,
+                "Mínimo observado": float(fuera.min()),
+                "Máximo observado": float(fuera.max()),
+                "Exceso máximo": float(max((lo - fuera.min()), (fuera.max() - hi))),
+            })
+    return pd.DataFrame(filas)
 
 
 def _validar_fechas_futuras(df, nombre, col, bit):
@@ -286,10 +312,28 @@ def _fuera_de_rango(df, nombre, bit):
         if col not in df:
             continue
         v = num(df[col])
-        mask = ((v < lo) | (v > hi)).fillna(False)
+        mask_dominio = ((v < lo) | (v > hi)).fillna(False)
+        mask_iqr = pd.Series(False, index=df.index)
+        if nombre == "inventario" and col == "Costo_Unitario_USD":
+            validos = v.dropna()
+            q1, q3 = validos.quantile(.25), validos.quantile(.75)
+            amplitud = q3 - q1
+            bajo_iqr, alto_iqr = q1 - 1.5 * amplitud, q3 + 1.5 * amplitud
+            mask_iqr = ((v < bajo_iqr) | (v > alto_iqr)).fillna(False)
+            bit.add(
+                nombre, col,
+                f"{mask_iqr.sum()} costos anómalos por criterio IQR",
+                f"Conversión a nulo fuera de [{bajo_iqr:.2f}, {alto_iqr:.2f}]",
+                mask_iqr.sum(),
+                "La Guía de Validación exige aplicar IQR a los costos. Se combina "
+                "con el dominio de negocio para cubrir también errores bajos que "
+                "el IQR global no alcanza a detectar.")
+
+        mask = mask_dominio | mask_iqr
         df[col] = v.where(~mask)
-        bit.add(nombre, col, f"{mask.sum()} valores fuera del rango [{lo}, {hi}]",
-                "Conversión a nulo para tratamiento por imputación", mask.sum(),
+        bit.add(nombre, col,
+                f"{mask_dominio.sum()} valores fuera del rango [{lo}, {hi}]",
+                "Conversión a nulo para tratamiento por imputación", mask_dominio.sum(),
                 f"El dominio admisible de la variable es [{lo}, {hi}]; un valor "
                 f"externo indica falla de captura, no una observación extrema.")
     return df

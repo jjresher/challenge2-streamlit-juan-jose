@@ -1,0 +1,9 @@
+# Los entregables y las capturas son binarios. Evita que Git intente convertir
+# saltos de línea dentro del PDF en equipos Windows con core.autocrlf activo.
+*.pdf binary
+*.png binary
+
+# Los scripts de automatización se ejecutan en Linux/Streamlit Cloud.
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
